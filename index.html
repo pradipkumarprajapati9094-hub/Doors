@@ -146,10 +146,14 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
   <label for="camSel">Camera</label>
   <select id="camSel"><option value="environment">Back camera</option><option value="user">Front camera</option></select>
 
-  <label for="topic">Second phone alert (optional, ntfy app topic)</label>
-  <input type="text" id="topic" placeholder="e.g. quickie-door-k7x29" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
-  <p class="hint">Sends only the text "Someone at the door". Photos stay on this phone.</p>
-  <div class="row"><button id="pushTestBtn">Send test to second phone</button></div>
+  <label for="tgToken">iPhone alerts: Telegram bot token</label>
+  <input type="text" id="tgToken" placeholder="paste the token from BotFather" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <p class="hint">Keep this token private. It stays on this device only.</p>
+  <div class="row"><button id="tgConnect">Connect</button><button id="pushTestBtn">Send test to iPhone</button></div>
+  <p class="hint" id="tgState">Not connected.</p>
+  <label for="tgPhoto">Send the door photo with each alert</label>
+  <select id="tgPhoto"><option value="no">No, text only</option><option value="yes">Yes, include the photo</option></select>
+  <p class="hint">With the photo you can see who is at the door before you walk out. The photo goes to your private Telegram chat.</p>
 </details>
 
 <div class="loghead"><h2>Saved alerts</h2><button id="clearLog" class="small">Delete all</button></div>
@@ -185,9 +189,10 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
     mode: store.get('mode', 'both'), sens: store.get('sens', 7),
     conf: store.get('conf2', 40), trig: store.get('trig', '2'), cool: store.get('cool', 30),
     boost: store.get('boost2', 'high'), acc: store.get('acc', 'better'),
-    topic: store.get('topic', ''), cam: store.get('cam', 'environment'), zone: store.get('zone', null)
+    tgToken: store.get('tgToken', ''), tgChat: store.get('tgChat', ''), tgName: store.get('tgName', ''), tgPhoto: store.get('tgPhoto', 'yes'),
+    cam: store.get('cam', 'environment'), zone: store.get('zone', null)
   };
-  ['mode','sens','conf','trig','cool','boost','acc','topic'].forEach(k => { $(k).value = S[k]; });
+  ['mode','sens','conf','trig','cool','boost','acc','tgToken','tgPhoto'].forEach(k => { $(k).value = S[k]; });
   $('camSel').value = S.cam;
   const paint = () => {
     $('sensV').textContent = S.sens; $('confV').textContent = S.conf + '%';
@@ -234,7 +239,11 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
     try { const all = await req((await os('readonly')).getAll()); all.sort((a, b) => a.ts - b.ts).forEach(r => renderAlert(r)); } catch(e) {}
   }
   async function clearAlerts(){ try { await req((await os('readwrite')).clear()); } catch(e) {} }
-  $('topic').addEventListener('input', e => { S.topic = e.target.value.trim(); store.set('topic', S.topic); });
+  $('tgToken').addEventListener('input', e => {
+    const v = e.target.value.trim();
+    if (v !== S.tgToken) { S.tgToken = v; S.tgChat = ''; S.tgName = ''; store.set('tgToken', v); store.set('tgChat', ''); store.set('tgName', ''); paintTg(); }
+  });
+  $('tgPhoto').addEventListener('change', e => { S.tgPhoto = e.target.value; store.set('tgPhoto', S.tgPhoto); });
   $('camSel').addEventListener('change', e => { S.cam = e.target.value; store.set('cam', S.cam); if (running) { stop(); start(); } });
   $('acc').addEventListener('change', async e => {
     S.acc = e.target.value; store.set('acc', S.acc); model = null;
@@ -309,7 +318,7 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
     if (!isTest) {
       const rec = { ts: Date.now(), why, img: photo };
       renderAlert(rec); saveAlert(rec);
-      push('Someone at the door (' + why.toLowerCase() + ', ' + t + ')');
+      push('🚨 Someone at the door (' + why.toLowerCase() + ', ' + t + ')', false, photo);
     }
   }
   function ack(){
@@ -368,30 +377,62 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
   });
   window.addEventListener('beforeunload', e => { if (running) { e.preventDefault(); e.returnValue = ''; } });
 
-  // Sends a plain-text POST with the options in the address instead of custom headers,
-  // so browsers and blockers treat it as a simple request.
-  async function push(msg, quiet){
-    const topic = (S.topic || '').trim();
-    if (!topic) { if (quiet) setStatus('Type a topic first', 'warn'); return; }
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(topic)) { setStatus('Topic: only letters, numbers, - and _ (no spaces)', 'warn'); return; }
-    const url = 'https://ntfy.sh/' + topic + '?title=' + encodeURIComponent('Door Watch') + '&priority=urgent&tags=rotating_light';
+  // ---------- iPhone alerts through a Telegram bot ----------
+  // Telegram's bot service accepts requests from web pages. Only "simple" requests are used
+  // (GET, or POST with form data), so the browser never needs to ask permission first.
+  const tgUrl = method => 'https://api.telegram.org/bot' + S.tgToken + '/' + method;
+  function paintTg(){
+    $('tgState').textContent = !S.tgToken ? 'Not connected. Paste your bot token, then tap Connect.'
+      : S.tgChat ? 'Connected to ' + (S.tgName || 'your Telegram') + '. Alerts go to your iPhone.'
+      : 'Token saved. Now send "hi" to your bot in Telegram, then tap Connect.';
+  }
+  async function tgCall(method, params, form){
+    let r;
+    if (form) r = await fetch(tgUrl(method), { method: 'POST', body: form });
+    else r = await fetch(tgUrl(method) + '?' + new URLSearchParams(params));
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) throw new Error(j.description || ('error ' + r.status));
+    return j.result;
+  }
+  $('tgConnect').addEventListener('click', async () => {
+    if (!S.tgToken) { setStatus('Paste the bot token first', 'warn'); return; }
     try {
-      const r = await fetch(url, { method: 'POST', body: msg });
-      if (!r.ok) { setStatus('ntfy refused it (error ' + r.status + ')', 'warn'); return; }
-      if (quiet) setStatus('Test sent to "' + topic + '"', 'on');
+      setStatus('Connecting…', 'warn');
+      const ups = await tgCall('getUpdates', {});
+      const msg = ups.map(u => u.message || u.edited_message).filter(Boolean).pop();
+      if (!msg) { paintTg(); setStatus('Send "hi" to your bot in Telegram, then tap Connect again', 'warn'); return; }
+      S.tgChat = String(msg.chat.id); S.tgName = msg.chat.first_name || msg.chat.username || '';
+      store.set('tgChat', S.tgChat); store.set('tgName', S.tgName);
+      paintTg();
+      await tgCall('sendMessage', { chat_id: S.tgChat, text: '✅ Door Watch is connected. Alerts will arrive here.' });
+      setStatus('Connected. Check your iPhone', 'on');
     } catch(e) {
-      // Fallback: load the alert as a plain web address, the way a page loads a picture.
-      // That needs no permission from the browser, so it gets through where fetch is refused.
-      if (navigator.onLine === false) { setStatus('Push failed: this device is offline', 'warn'); return; }
-      const getUrl = 'https://ntfy.sh/' + topic + '/publish?message=' + encodeURIComponent(msg) +
-        '&title=' + encodeURIComponent('Door Watch') + '&priority=urgent&tags=rotating_light&_=' + Date.now();
-      const img = new Image();
-      img.referrerPolicy = 'no-referrer';
-      img.src = getUrl;
-      if (quiet) setStatus('Sent to "' + topic + '" by backup route (check your iPhone)', 'on');
+      setStatus(/Unauthorized|Not Found/i.test(e.message) ? 'Token is wrong. Copy it again from BotFather' : 'Connect failed: ' + e.message, 'warn');
+    }
+  });
+  function dataUrlToBlob(d){
+    const [head, b64] = d.split(','), bin = atob(b64), a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return new Blob([a], { type: head.split(':')[1].split(';')[0] });
+  }
+  async function push(msg, quiet, photo){
+    if (!S.tgToken || !S.tgChat) { if (quiet) setStatus('Connect Telegram first (Settings)', 'warn'); return; }
+    try {
+      if (photo && S.tgPhoto === 'yes') {
+        const fd = new FormData();
+        fd.append('chat_id', S.tgChat); fd.append('caption', msg);
+        fd.append('photo', dataUrlToBlob(photo), 'door.jpg');
+        await tgCall('sendPhoto', null, fd);
+      } else {
+        await tgCall('sendMessage', { chat_id: S.tgChat, text: msg });
+      }
+      if (quiet) setStatus('Test sent. Check your iPhone', 'on');
+    } catch(e) {
+      setStatus(navigator.onLine === false ? 'iPhone alert failed: this device is offline' : 'iPhone alert failed: ' + e.message, 'warn');
     }
   }
-  $('pushTestBtn').addEventListener('click', () => push('Test from Door Watch', true));
+  $('pushTestBtn').addEventListener('click', () => push('🔔 Test from Door Watch', true, S.tgPhoto === 'yes' && video.videoWidth ? snapshot() : null));
+  paintTg();
 
   // ---------- box drawing ----------
   function pt(e){ const r = overlay.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; }
