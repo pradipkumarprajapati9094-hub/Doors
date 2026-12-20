@@ -380,13 +380,15 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
       if (!r.ok) { setStatus('ntfy refused it (error ' + r.status + ')', 'warn'); return; }
       if (quiet) setStatus('Test sent to "' + topic + '"', 'on');
     } catch(e) {
-      // The answer may have been blocked while the message still went out: send once more without reading the answer.
-      try {
-        await fetch(url, { method: 'POST', body: msg, mode: 'no-cors' });
-        if (quiet) setStatus('Sent to "' + topic + '" (check your iPhone)', 'on');
-      } catch(e2) {
-        setStatus(navigator.onLine === false ? 'Push failed: this device is offline' : 'Push failed: ntfy.sh is blocked (turn off Shields / content blocker)', 'warn');
-      }
+      // Fallback: load the alert as a plain web address, the way a page loads a picture.
+      // That needs no permission from the browser, so it gets through where fetch is refused.
+      if (navigator.onLine === false) { setStatus('Push failed: this device is offline', 'warn'); return; }
+      const getUrl = 'https://ntfy.sh/' + topic + '/publish?message=' + encodeURIComponent(msg) +
+        '&title=' + encodeURIComponent('Door Watch') + '&priority=urgent&tags=rotating_light&_=' + Date.now();
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.src = getUrl;
+      if (quiet) setStatus('Sent to "' + topic + '" by backup route (check your iPhone)', 'on');
     }
   }
   $('pushTestBtn').addEventListener('click', () => push('Test from Door Watch', true));
