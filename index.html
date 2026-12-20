@@ -147,7 +147,7 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
   <select id="camSel"><option value="environment">Back camera</option><option value="user">Front camera</option></select>
 
   <label for="topic">Second phone alert (optional, ntfy app topic)</label>
-  <input type="text" id="topic" placeholder="e.g. quickie-door-k7x29" autocomplete="off" spellcheck="false">
+  <input type="text" id="topic" placeholder="e.g. quickie-door-k7x29" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   <p class="hint">Sends only the text "Someone at the door". Photos stay on this phone.</p>
   <div class="row"><button id="pushTestBtn">Send test to second phone</button></div>
 </details>
@@ -234,7 +234,7 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
     try { const all = await req((await os('readonly')).getAll()); all.sort((a, b) => a.ts - b.ts).forEach(r => renderAlert(r)); } catch(e) {}
   }
   async function clearAlerts(){ try { await req((await os('readwrite')).clear()); } catch(e) {} }
-  $('topic').addEventListener('change', e => { S.topic = e.target.value.trim(); store.set('topic', S.topic); });
+  $('topic').addEventListener('input', e => { S.topic = e.target.value.trim(); store.set('topic', S.topic); });
   $('camSel').addEventListener('change', e => { S.cam = e.target.value; store.set('cam', S.cam); if (running) { stop(); start(); } });
   $('acc').addEventListener('change', async e => {
     S.acc = e.target.value; store.set('acc', S.acc); model = null;
@@ -368,14 +368,26 @@ button.small{flex:none;min-height:36px;padding:6px 12px;font-size:13px}
   });
   window.addEventListener('beforeunload', e => { if (running) { e.preventDefault(); e.returnValue = ''; } });
 
+  // Sends a plain-text POST with the options in the address instead of custom headers,
+  // so browsers and blockers treat it as a simple request.
   async function push(msg, quiet){
-    if (!S.topic) { if (quiet) setStatus('Add a topic first', 'warn'); return; }
+    const topic = (S.topic || '').trim();
+    if (!topic) { if (quiet) setStatus('Type a topic first', 'warn'); return; }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(topic)) { setStatus('Topic: only letters, numbers, - and _ (no spaces)', 'warn'); return; }
+    const url = 'https://ntfy.sh/' + topic + '?title=' + encodeURIComponent('Door Watch') + '&priority=urgent&tags=rotating_light';
     try {
-      await fetch('https://ntfy.sh/' + encodeURIComponent(S.topic), {
-        method: 'POST', body: msg, headers: { 'Title': 'Door Watch', 'Priority': 'urgent', 'Tags': 'rotating_light' }
-      });
-      if (quiet) setStatus('Test sent', 'on');
-    } catch(e) { setStatus('Push failed (no internet?)', 'warn'); }
+      const r = await fetch(url, { method: 'POST', body: msg });
+      if (!r.ok) { setStatus('ntfy refused it (error ' + r.status + ')', 'warn'); return; }
+      if (quiet) setStatus('Test sent to "' + topic + '"', 'on');
+    } catch(e) {
+      // The answer may have been blocked while the message still went out: send once more without reading the answer.
+      try {
+        await fetch(url, { method: 'POST', body: msg, mode: 'no-cors' });
+        if (quiet) setStatus('Sent to "' + topic + '" (check your iPhone)', 'on');
+      } catch(e2) {
+        setStatus(navigator.onLine === false ? 'Push failed: this device is offline' : 'Push failed: ntfy.sh is blocked (turn off Shields / content blocker)', 'warn');
+      }
+    }
   }
   $('pushTestBtn').addEventListener('click', () => push('Test from Door Watch', true));
 
