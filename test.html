@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Door Watch Send Test</title>
+<style>
+:root{--bg:#0f1216;--panel:#181c22;--line:#2a3039;--fg:#e9edf2;--muted:#8b95a3;--accent:#ffb020;--ok:#34c759;--bad:#ff3b30;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,sans-serif;padding:16px}
+h1{font-size:20px;margin:0 0 8px}
+p{color:var(--muted);margin:6px 0 14px}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font-size:16px}
+button{width:100%;margin-top:12px;min-height:52px;border:0;border-radius:10px;background:var(--accent);color:#1a1200;font:600 17px system-ui,sans-serif}
+ul{list-style:none;padding:0;margin:16px 0 0;display:grid;gap:6px}
+li{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font:14px ui-monospace,Menlo,monospace;word-break:break-word}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+</style>
+</head>
+<body>
+<h1>Send Test</h1>
+<p>Tap the button once. It sends 7 test messages to your topic, each a different way. Then tell Claude.</p>
+<input id="topic" value="pradipstore88" autocapitalize="off" autocorrect="off" spellcheck="false">
+<button id="go">Send 7 test messages</button>
+<ul id="out"></ul>
+<iframe name="sink" id="sink" style="display:none"></iframe>
+<script>
+const out = document.getElementById('out');
+const log = (t, cls) => { const li = document.createElement('li'); li.textContent = t; if (cls) li.className = cls; out.appendChild(li); };
+document.getElementById('go').addEventListener('click', async () => {
+  out.innerHTML = '';
+  const topic = document.getElementById('topic').value.trim();
+  const base = 'https://ntfy.sh/' + topic;
+  const pub = m => base + '/publish?message=' + encodeURIComponent(m) + '&_=' + Date.now() + Math.random();
+  log('online: ' + navigator.onLine + ' | ' + navigator.userAgent.slice(0, 90));
+
+  // 1 fetch POST (normal)
+  try { const r = await fetch(base, { method: 'POST', body: 'method-1 fetch POST' }); log('1 fetch POST: HTTP ' + r.status, 'ok'); }
+  catch (e) { log('1 fetch POST failed: ' + e.name + ' ' + e.message, 'bad'); }
+
+  // 2 fetch GET publish
+  try { const r = await fetch(pub('method-2 fetch GET')); log('2 fetch GET: HTTP ' + r.status, 'ok'); }
+  catch (e) { log('2 fetch GET failed: ' + e.name + ' ' + e.message, 'bad'); }
+
+  // 3 fetch POST no-cors
+  try { await fetch(base, { method: 'POST', body: 'method-3 no-cors POST', mode: 'no-cors' }); log('3 no-cors POST: no error'); }
+  catch (e) { log('3 no-cors POST failed: ' + e.name + ' ' + e.message, 'bad'); }
+
+  // 4 XMLHttpRequest
+  await new Promise(res => {
+    try {
+      const x = new XMLHttpRequest(); x.open('POST', base);
+      x.onload = () => { log('4 XHR: HTTP ' + x.status, 'ok'); res(); };
+      x.onerror = () => { log('4 XHR failed', 'bad'); res(); };
+      x.send('method-4 XHR');
+    } catch (e) { log('4 XHR threw: ' + e.message, 'bad'); res(); }
+  });
+
+  // 5 image
+  await new Promise(res => {
+    const img = new Image();
+    img.onload = () => { log('5 image: loaded'); res(); };
+    img.onerror = () => { log('5 image: request made (error is normal)'); res(); };
+    img.src = pub('method-5 image');
+    setTimeout(res, 5000);
+  });
+
+  // 6 sendBeacon
+  try { const ok = navigator.sendBeacon(base, 'method-6 beacon'); log('6 beacon queued: ' + ok, ok ? 'ok' : 'bad'); }
+  catch (e) { log('6 beacon threw: ' + e.message, 'bad'); }
+
+  // 7 hidden iframe
+  await new Promise(res => {
+    const f = document.getElementById('sink');
+    f.onload = () => { log('7 iframe: loaded'); res(); };
+    f.src = pub('method-7 iframe');
+    setTimeout(() => { log('7 iframe: sent (no load event)'); res(); }, 5000);
+  });
+
+  log('Done. Tell Claude which messages your iPhone got.');
+});
+</script>
+</body>
+</html>
