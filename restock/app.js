@@ -4,8 +4,17 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 // ---------- saved data ----------
-const DEFAULT_SECTIONS=['Beer','Vodka','Beer cave','Milk','Gatorade','Rockstar + energy','Red Bull','Monster','Pop 500 ml','Pop big bottles']
-  .map((name,i)=>({id:'s'+(i+1),name,big:name==='Beer cave'}));
+const DEFAULT_SECTIONS=['Beer','Vodka','Beer cave','Milk','Gatorade','Rockstar + energy','Red Bull','Monster','Pop 500 ml','Pop big bottles','Chocolates','Candies','Chips','Medicines','Ice cream']
+  .map((name,i)=>({id:'s'+(i+1),name,big:name==='Beer cave',frozen:name==='Ice cream'}));
+// Phones that saved their sections before s11-s15 existed get those added once, unless one with that name is already there.
+const plain=n=>n.toLowerCase().replace(/[^a-z]/g,'').replace(/(ies|y|s)$/,'');
+function withNewSections(a){
+  for(const d of DEFAULT_SECTIONS.slice(10)){
+    const same=a.find(s=>s.id===d.id||plain(s.name)===plain(d.name));
+    if(!same)a.push({...d});else if(d.frozen)same.frozen=true;
+  }
+  return a;
+}
 let sections=DEFAULT_SECTIONS, products=[], list={}, order=[]; // list: id -> {qty,got,filled}
 let tab='walk', section='s1', dbh, touched=0, unsaved=0, query=''; // touched: last use; unsaved: products changed since the last backup
 const RESET_HOURS=10; // a new shift, not midnight: his shifts run past midnight
@@ -88,10 +97,10 @@ function progress(ps,key,word){
 }
 function back(lines){
   if(!lines.length)return'<p class="empty">Your list is empty. Go to Walk and tap the photo of each item that is low.</p>';
-  const ps=lines.sort(inOrder), big=ps.filter(p=>secOf(p).big), cart=ps.filter(p=>!secOf(p).big);
+  const ps=lines.sort(inOrder), big=ps.filter(p=>secOf(p).big), frozen=ps.filter(p=>secOf(p).frozen&&!secOf(p).big), cart=ps.filter(p=>!secOf(p).big&&!secOf(p).frozen);
   const part=(t,a)=>a.length?`<h2>${t}</h2>`+a.map(p=>line(p,'got','<button class="plain" data-act="none">None in back</button>')).join(''):'';
-  const both=big.length&&cart.length;
-  return progress(ps,'got','in the cart')+part(both?'Trip 1: big boxes':'Big boxes',big)+part(both?'Trip 2: drinks cart':'Drinks cart',cart);
+  const trips=[['big boxes',big],['cart',cart],['frozen, get this last',frozen]].filter(t=>t[1].length);
+  return progress(ps,'got','in the cart')+trips.map(([t,a],i)=>part(trips.length>1?`Trip ${i+1}: ${t}`:t[0].toUpperCase()+t.slice(1),a)).join('');
 }
 function fill(lines){
   const ps=lines.filter(p=>list[p.id].got).sort(inOrder);
@@ -338,8 +347,8 @@ $('#menu').onclick=()=>{
   $('#secs').innerHTML=sections.map(row).join('');
   $('#addsec').onclick=()=>$('#secs').insertAdjacentHTML('beforeend',row({id:'s'+uid(),name:'',big:false}));
   $('#savesec').onclick=()=>{
-    const old=Object.fromEntries(sections.map(s=>[s.id,s.name]));
-    sections=[...$('#secs').children].map(d=>({id:d.dataset.s,name:d.children[0].value.trim()||old[d.dataset.s]||'',big:d.children[1].checked})).filter(s=>s.name);
+    const old=Object.fromEntries(sections.map(s=>[s.id,s.name])),froz=new Set(sections.filter(s=>s.frozen).map(s=>s.id));
+    sections=[...$('#secs').children].map(d=>({id:d.dataset.s,name:d.children[0].value.trim()||old[d.dataset.s]||'',big:d.children[1].checked,frozen:froz.has(d.dataset.s)})).filter(s=>s.name);
     saveKV();$('#sheet').close();render();toast('Sections saved')};
   $('#exp').onclick=backup;
   $('#imp').onchange=async e=>{
@@ -347,7 +356,7 @@ $('#menu').onclick=()=>{
       if(d.app!=='restock'||!Array.isArray(d.products)||!Array.isArray(d.sections)||!d.sections.length)throw 0;
       const ps=d.products.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id),code:String(p.code||''),name:String(p.name),section:String(p.section),look:!!p.look,img:/^data:image\//.test(p.img)?p.img:''}));
       const have=new Set(ps.map(p=>p.id)),codes=new Set(ps.map(p=>p.code).filter(Boolean));
-      products=[...ps,...products.filter(p=>!have.has(p.id)&&!codes.has(p.code))];sections=d.sections.map(s=>({id:String(s.id),name:String(s.name),big:!!s.big}));
+      products=[...ps,...products.filter(p=>!have.has(p.id)&&!codes.has(p.code))];sections=withNewSections(d.sections.map(s=>({id:String(s.id),name:String(s.name),big:!!s.big,frozen:!!s.frozen})));
       for(const id in list)if(!byId(id))delete list[id];order=order.filter(byId);
       await tx('products','readwrite',s=>{s.clear();products.forEach(p=>s.put(p))});saveKV();$('#sheet').close();render();toast(`${ps.length} products restored`);
     }catch{toast('That is not a Restock backup file')}};
@@ -359,6 +368,7 @@ $('#menu').onclick=()=>{
     products=await tx('products','readonly',s=>s.getAll())||[];
     const kv=k=>tx('kv','readonly',s=>s.get(k));
     list=await kv('list')||{};order=await kv('order')||[];sections=await kv('sections')||DEFAULT_SECTIONS;
+    if(!sections.some(s=>s.frozen))sections=withNewSections([...sections]);
     touched=await kv('touched')||Date.now();unsaved=await kv('unsaved')??products.length;
     const ui=await kv('ui');if(ui){tab=TABS[ui.tab]?ui.tab:'walk';section=ui.section}
     if(section!=='all'&&!sections.some(s=>s.id===section))section=sections[0].id;
