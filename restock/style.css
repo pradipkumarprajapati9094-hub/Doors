@@ -71,3 +71,7 @@ input[type=text],input[type=number],select{width:100%;min-height:50px;font-size:
 .line.top{grid-template-columns:92px 1fr;align-items:start}
 .step{margin-top:8px}.step button{flex:none;min-width:52px}.step button:last-child{flex:1;font-size:16px}
 .sheets img{display:block;width:100%;margin-top:16px;border:1px solid var(--soft);border-radius:12px;-webkit-touch-callout:default}
+.who{display:flex;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--soft)}.who div:first-child{flex:1;overflow-wrap:anywhere}
+.bigcode{font-size:24px;letter-spacing:.04em;margin-left:6px;-webkit-user-select:text;user-select:text}
+[hidden]{display:none!important}
+input[type=email],input[type=password]{width:100%;min-height:50px;font-size:17px;border:2px solid var(--soft);border-radius:12px;background:var(--bg);padding:0 12px;-webkit-user-select:text;user-select:text}

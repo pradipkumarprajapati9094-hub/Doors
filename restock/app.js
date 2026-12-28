@@ -15,7 +15,7 @@ function withNewSections(a){
   }
   return a;
 }
-let sections=DEFAULT_SECTIONS, products=[], list={}, order=[], need={}; // list: id -> {qty,got,filled}; need: id -> {qty,since} for items on the delivery list
+let sections=DEFAULT_SECTIONS, products=[], list={}, order=[], need={}, gone={}; // list: id -> {qty,got,filled}; need: id -> {qty,since} for items on the delivery list
 let tab='walk', section='s1', dbh, touched=0, unsaved=0, query=''; // touched: last use; unsaved: products changed since the last backup
 const RESET_HOURS=10; // a new shift, not midnight: his shifts run past midnight
 const db=()=>dbh??=new Promise((ok,no)=>{
@@ -28,8 +28,9 @@ async function tx(store,mode,fn){
   return new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r?.result);t.onerror=t.onabort=()=>no(t.error)});
 }
 const fail=e=>{console.error(e);toast('Could not save on this phone. Check free storage.')};
-const saveKV=()=>tx('kv','readwrite',s=>{touched=Date.now();s.put(touched,'touched');s.put(unsaved,'unsaved');s.put(list,'list');s.put(order,'order');s.put(need,'need');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
-const saveProduct=p=>tx('products','readwrite',s=>s.put(p)).catch(fail);
+const saveKV=()=>tx('kv','readwrite',s=>{touched=Date.now();s.put(touched,'touched');s.put(unsaved,'unsaved');s.put(list,'list');s.put(order,'order');s.put(need,'need');s.put(gone,'gone');s.put(sections,'sections');s.put({tab,section},'ui')}).then(poke).catch(fail);
+// dirty and rev tell sync.js that this product has a change to send
+const saveProduct=p=>{p.dirty=true;p.rev=uid();delete gone[p.id];return tx('products','readwrite',s=>s.put(p)).then(poke).catch(fail)};
 const byId=id=>products.find(p=>p.id===id);
 const secOf=p=>sections.find(s=>s.id===p.section)||sections[0];
 const secIdx=p=>sections.indexOf(secOf(p));
@@ -78,7 +79,7 @@ function allCards(){
   return ps.map(card).join('')||'<p class="mute">Nothing found.</p>';
 }
 function backupNote(){
-  return unsaved>=10?`<div class="note"><p>${unsaved} products are not backed up. If the app is removed from this phone, their photos go too.</p><button class="tag" data-act="backup">Save backup</button></div>`:'';
+  return unsaved>=10&&!cloudOn()?`<div class="note"><p>${unsaved} products are not backed up. If the app is removed from this phone, their photos go too.</p><button class="tag" data-act="backup">Save backup</button></div>`:'';
 }
 function walk(){
   if(section==='all')return backupNote()+`<input type="text" id="find" placeholder="Search name or barcode" aria-label="Search products" autocomplete="off" value="${esc(query)}"><p class="mute">${products.length} products saved</p><div class="grid" id="all">${allCards()}</div>`;
@@ -289,9 +290,9 @@ async function decode(imgData){
   const t=x.text.replace(/\D/g,'');
   return norm(/UPC-?E/i.test(x.format)&&t.length===8?upce(t):t);
 }
-let stream,scanning=false,lastCode='',gone=0,seen='',busy=false;
+let stream,scanning=false,lastCode='',missed=0,seen='',busy=false;
 async function openScanner(){
-  $('#scanner').showModal();$('#scanmsg').textContent='Starting camera…';$('#light').hidden=true;seen='';lastCode='';gone=0;busy=false;
+  $('#scanner').showModal();$('#scanmsg').textContent='Starting camera…';$('#light').hidden=true;seen='';lastCode='';missed=0;busy=false;
   try{
     const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
     if(!$('#scanner').open){s.getTracks().forEach(t=>t.stop());return}
@@ -316,9 +317,9 @@ async function loop(){
       if(!scanning)break;
       if(c){
         // Two matching reads in a row. The same item counts again only after it leaves the frame.
-        gone=0;
+        missed=0;
         if(c===seen&&c!==lastCode){lastCode=c;seen='';found(c)}else seen=c;
-      }else if(++gone>=6)lastCode='';
+      }else if(++missed>=6)lastCode='';
     }
     await new Promise(r=>setTimeout(r,90));
   }
@@ -350,7 +351,7 @@ function editSheet(p,find){
   <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><button id="again" style="width:100%;margin-top:8px" ${isNew?'hidden':''}>Search online</button></div></div><p class="mute" id="look" role="status"></p>
   <label for="pname">Name</label><input type="text" id="pname" value="${esc(p.name)}" autocomplete="off">
   <label for="psec">Section</label><select id="psec">${sections.map(s=>`<option value="${s.id}" ${s.id===(p.section||section)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
-  <label for="pcode">Barcode number</label><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional">
+  <label for="pcode">Barcode number</label><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional">${p.by?`<p class="mute">Last changed by ${esc(p.by)}</p>`:''}
   <button class="tag wide" id="save">${isNew?'Save and add to list':'Save'}</button><button class="wide" data-close>Cancel</button>${isNew?'':'<button class="wide danger" id="del">Delete product</button>'}`);
   const show=()=>$('#prev').innerHTML=img?`<img src="${esc(img)}" alt="">`:'<span>No photo</span>';show();
   let own=false;
@@ -379,7 +380,7 @@ function editSheet(p,find){
     if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();fillMissing();
   };
   if(!isNew)$('#del').onclick=()=>{
-    const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);delete need[p.id];
+    const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);delete need[p.id];if(p.at)gone[p.id]=1;
     tx('products','readwrite',s=>s.delete(p.id)).catch(fail);saveKV();$('#sheet').close();render();
     toast('Deleted',()=>{products.push(old);saveProduct(old);u()});
   };
@@ -393,13 +394,17 @@ async function backup(){
   done();
 }
 $('#menu').onclick=()=>{
-  sheet(`<h2>Settings</h2><p class="mute">Section names, in the order you walk. Tick the ones that come as big boxes.</p>
+  const guest=cloudOn()&&!team.owner,n=waiting().length;
+  sheet(`<h2>Settings</h2>${team.state==='off'?'':`<button class="tag wide" id="teambtn" style="margin:0 0 20px">Shared store${n?` (${n} waiting)`:''}</button>`}
+  <p class="mute">${guest?'Sections are set by the store owner.':'Section names, in the order you walk. Tick the ones that come as big boxes.'}</p>
   <div id="secs"></div><button class="wide" id="addsec">Add section</button><button class="tag wide" id="savesec">Save sections</button>
-  <h2 style="margin-top:28px">Backup</h2><p class="mute">Products and photos live only on this phone. Save a copy now and then.</p>
+  <h2 style="margin-top:28px">Backup</h2><p class="mute">${cloudOn()?'Your products are in the shared store. A file is an extra copy.':'Products and photos live only on this phone. Save a copy now and then.'}</p>
   <button class="wide" id="exp">Save backup file</button><label class="btn wide" for="imp" style="display:grid;place-items:center;min-height:48px;border-radius:12px;background:var(--soft)">Restore from backup</label><input class="file" type="file" id="imp" accept=".json,application/json">
   <p class="mute">${products.length} products saved. Online photos: Open Food Facts, CC BY-SA.</p><button class="wide" data-close>Close</button>`);
   const row=s=>`<div class="row2" style="margin:8px 0;align-items:center" data-s="${s.id}"><input type="text" value="${esc(s.name)}" aria-label="Section name"><input type="checkbox" ${s.big?'checked':''} aria-label="Big boxes" style="flex:none;width:28px;height:28px"></div>`;
   $('#secs').innerHTML=sections.map(row).join('');
+  if($('#teambtn'))$('#teambtn').onclick=openTeam;
+  if(guest)for(const i of['secs','addsec','savesec'])$('#'+i).hidden=true;
   $('#addsec').onclick=()=>$('#secs').insertAdjacentHTML('beforeend',row({id:'s'+uid(),name:'',big:false}));
   $('#savesec').onclick=()=>{
     const old=Object.fromEntries(sections.map(s=>[s.id,s.name])),froz=new Set(sections.filter(s=>s.frozen).map(s=>s.id));
@@ -413,7 +418,7 @@ $('#menu').onclick=()=>{
       const have=new Set(ps.map(p=>p.id)),codes=new Set(ps.map(p=>p.code).filter(Boolean));
       products=[...ps,...products.filter(p=>!have.has(p.id)&&!codes.has(p.code))];sections=withNewSections(d.sections.map(s=>({id:String(s.id),name:String(s.name),big:!!s.big,frozen:!!s.frozen})));
       for(const id in list)if(!byId(id))delete list[id];order=order.filter(byId);
-      await tx('products','readwrite',s=>{s.clear();products.forEach(p=>s.put(p))});saveKV();$('#sheet').close();render();toast(`${ps.length} products restored`);
+      await tx('products','readwrite',s=>{s.clear();products.forEach(p=>{p.dirty=true;p.rev=uid();delete gone[p.id];s.put(p)})});saveKV();$('#sheet').close();render();toast(`${ps.length} products restored`);
     }catch{toast('That is not a Restock backup file')}};
 };
 
@@ -422,14 +427,14 @@ $('#menu').onclick=()=>{
   try{
     products=await tx('products','readonly',s=>s.getAll())||[];
     const kv=k=>tx('kv','readonly',s=>s.get(k));
-    list=await kv('list')||{};order=await kv('order')||[];need=await kv('need')||{};sections=await kv('sections')||DEFAULT_SECTIONS;
+    list=await kv('list')||{};order=await kv('order')||[];need=await kv('need')||{};gone=await kv('gone')||{};sections=await kv('sections')||DEFAULT_SECTIONS;
     if(!sections.some(s=>s.frozen))sections=withNewSections([...sections]);
     touched=await kv('touched')||Date.now();unsaved=await kv('unsaved')??products.length;
     const ui=await kv('ui');if(ui){tab=TABS[ui.tab]?ui.tab:'walk';section=ui.section}
     if(section!=='all'&&!sections.some(s=>s.id===section))section=sections[0].id;
     navigator.storage?.persist?.().catch(()=>{});
   }catch(e){fail(e)}
-  render();freshShift();fillMissing();
+  render();freshShift();fillMissing();startCloud();
   if('serviceWorker'in navigator){
     // When an update arrives, load it straight away unless something is open.
     if(navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!document.querySelector('dialog[open]'))location.reload()},{once:true});

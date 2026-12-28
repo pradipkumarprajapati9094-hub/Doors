@@ -1,0 +1,80 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function store(s) { return get(/databases/$(db)/documents/stores/$(s)).data; }
+    function storeAfter(s) { return getAfter(/databases/$(db)/documents/stores/$(s)).data; }
+    function isOwner(s) { return signedIn() && store(s).owner == me(); }
+    function isMember(s) {
+      return signedIn()
+        && exists(/databases/$(db)/documents/stores/$(s)/members/$(me()))
+        && get(/databases/$(db)/documents/stores/$(s)/members/$(me())).data.status == 'ok';
+    }
+    function text(v, max) { return v is string && v.size() <= max; }
+
+    // Which store this person belongs to, so a new phone finds it again.
+    match /users/{u} {
+      allow get, delete: if signedIn() && u == me();
+      allow create, update: if signedIn() && u == me()
+        && request.resource.data.keys().hasOnly(['sid']) && text(request.resource.data.sid, 40);
+    }
+
+    // The first store closes the door: nobody else can open a store in this project.
+    match /config/first {
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['sid'])
+        && storeAfter(request.resource.data.sid).owner == me();
+    }
+
+    match /codes/{c} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['sid'])
+        && storeAfter(request.resource.data.sid).owner == me()
+        && storeAfter(request.resource.data.sid).code == c;
+    }
+
+    match /stores/{s} {
+      allow get: if isMember(s);
+      allow create: if signedIn() && request.resource.data.owner == me()
+        && request.resource.data.keys().hasOnly(['name', 'owner', 'code', 'sections'])
+        && !exists(/databases/$(db)/documents/config/first)
+        && getAfter(/databases/$(db)/documents/config/first).data.sid == s;
+      allow update: if signedIn() && resource.data.owner == me()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'sections'])
+        && text(request.resource.data.name, 60) && request.resource.data.sections is list
+        && request.resource.data.sections.size() <= 60;
+
+      match /members/{u} {
+        allow get: if signedIn() && (u == me() || isOwner(s));
+        allow list: if isOwner(s);
+        allow create: if signedIn() && u == me()
+          && request.resource.data.keys().hasOnly(['name', 'status', 'code'])
+          && text(request.resource.data.name, 40)
+          && ((request.resource.data.status == 'ok' && storeAfter(s).owner == me())
+            || (request.resource.data.status == 'pending' && request.resource.data.code == store(s).code));
+        allow update: if isOwner(s) && u != me() && request.resource.data.status == 'ok'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        allow delete: if signedIn() && (isOwner(s) ? u != me() : u == me());
+      }
+
+      match /products/{p} {
+        allow get, list: if isMember(s);
+        allow create, update: if isMember(s) && p.matches('^[A-Za-z0-9_-]{1,40}$')
+          && request.resource.data.keys().hasOnly(['code', 'name', 'section', 'img', 'look', 'by', 'at', 'deleted'])
+          && request.resource.data.at == request.time && request.resource.data.deleted is bool
+          && text(request.resource.data.by, 40)
+          && (request.resource.data.deleted || (text(request.resource.data.name, 200) && text(request.resource.data.code, 20)
+            && text(request.resource.data.section, 40) && text(request.resource.data.img, 400000)));
+      }
+
+      match /delivery/{p} {
+        allow get, list: if isMember(s);
+        allow create, update: if isMember(s) && p.matches('^[A-Za-z0-9_-]{1,40}$')
+          && request.resource.data.keys().hasOnly(['qty', 'since', 'open', 'by', 'at'])
+          && request.resource.data.at == request.time && request.resource.data.open is bool
+          && request.resource.data.qty is int && request.resource.data.qty >= 1 && request.resource.data.qty <= 9999
+          && request.resource.data.since is number && text(request.resource.data.by, 40);
+      }
+    }
+  }
+}
