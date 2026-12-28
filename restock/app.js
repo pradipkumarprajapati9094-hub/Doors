@@ -1,0 +1,298 @@
+'use strict';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+
+// ---------- saved data ----------
+const DEFAULT_SECTIONS=['Beer','Vodka','Beer cave','Milk','Gatorade','Rockstar + energy','Red Bull','Monster','Pop 500 ml','Pop big bottles']
+  .map((name,i)=>({id:'s'+(i+1),name,big:name==='Beer cave'}));
+let sections=DEFAULT_SECTIONS, products=[], list={}, order=[]; // list: id -> {qty,got,filled}
+let tab='walk', section='s1', dbh;
+const db=()=>dbh??=new Promise((ok,no)=>{
+  const r=indexedDB.open('restock-app',1);
+  r.onupgradeneeded=()=>{r.result.createObjectStore('products',{keyPath:'id'});r.result.createObjectStore('kv')};
+  r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);
+});
+async function tx(store,mode,fn){
+  const d=await db();
+  return new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r?.result);t.onerror=t.onabort=()=>no(t.error)});
+}
+const fail=e=>{console.error(e);toast('Could not save on this phone. Check free storage.')};
+const saveKV=()=>tx('kv','readwrite',s=>{s.put(list,'list');s.put(order,'order');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
+const saveProduct=p=>tx('products','readwrite',s=>s.put(p)).catch(fail);
+const byId=id=>products.find(p=>p.id===id);
+const secOf=p=>sections.find(s=>s.id===p.section)||sections[0];
+const secIdx=p=>sections.indexOf(secOf(p));
+const inOrder=(a,b)=>secIdx(a)-secIdx(b)||a.name.localeCompare(b.name);
+
+// ---------- small UI helpers ----------
+let toastT;
+function toast(msg,undo){
+  const t=$('#toast');t.innerHTML=`<span>${esc(msg)}</span>${undo?'<button>Undo</button>':''}`;
+  t.style.display='flex';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',undo?7000:2800);
+  if(undo)t.querySelector('button').onclick=()=>{undo();t.style.display='none'};
+}
+const pic=p=>p.img?`<img src="${esc(p.img)}" alt="">`:`<span>${esc(p.name)}</span>`;
+const unit=(p,n)=>secOf(p).big?(n===1?'box':'boxes'):'';
+function snapshotUndo(){const l=structuredClone(list),o=[...order];return()=>{list=l;order=o;saveKV();render()}}
+
+// ---------- screens ----------
+const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Order'};
+function render(){
+  const lines=products.filter(p=>list[p.id]);
+  const left={walk:0,back:lines.filter(p=>!list[p.id].got).length,fill:lines.filter(p=>list[p.id].got&&!list[p.id].filled).length,order:order.length};
+  $('#title').textContent=TABS[tab];
+  $('#tabs').innerHTML=Object.entries(TABS).map(([k,v])=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':''}>${v}${left[k]?` (${left[k]})`:''}</button>`).join('');
+  $('#scan').hidden=tab!=='walk';
+  const chips=$('#chips');chips.hidden=tab!=='walk';
+  if(tab==='walk'){
+    chips.innerHTML=sections.map(s=>{const n=lines.filter(p=>secOf(p)===s).length;return`<button data-sec="${s.id}" aria-pressed="${s.id===section}">${esc(s.name)}${n?`<b>${n}</b>`:''}</button>`}).join('');
+  }
+  $('#view').innerHTML={walk,back,fill,order:orderView}[tab](lines);
+}
+function card(p){
+  const q=list[p.id]?.qty||0;
+  return`<div class="item ${q?'on':''}" data-id="${p.id}"><button class="pic" data-act="plus" aria-label="Add one ${esc(p.name)}">${pic(p)}</button>${q?`<div class="qty">${q}</div>`:''}
+  <div class="name">${esc(p.name)}</div><div class="row2">${q?'<button class="minus" data-act="minus" aria-label="Take one off">−</button>':''}<button data-act="edit">Edit</button></div></div>`;
+}
+function walk(){
+  const s=sections.find(x=>x.id===section)||sections[0], ps=products.filter(p=>secOf(p)===s).sort(inOrder);
+  return (ps.length?'':`<p class="empty">No products in ${esc(s.name)} yet. Scan one, or add it with a photo.</p>`)+
+    `<div class="grid">${ps.map(card).join('')}<div class="item"><button class="add" data-act="new">Add product</button></div></div>`;
+}
+function line(p,key,extra=''){
+  const l=list[p.id],on=!!l[key];
+  return`<div class="line ${on?'isdone':''}" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="x">${l.qty} ${unit(p,l.qty)}</div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}</div>${on?'':extra}</div>
+  <button class="tick" data-act="${key}" aria-pressed="${on}" aria-label="${key==='got'?'In the cart':'On the shelf'}">${on?'✓':''}</button></div>`;
+}
+function progress(ps,key,word){
+  const n=ps.filter(p=>list[p.id][key]).length;
+  return`<div class="bar"><i style="width:${ps.length?100*n/ps.length:0}%"></i></div><p class="mute">${n} of ${ps.length} ${word}</p>`;
+}
+function back(lines){
+  if(!lines.length)return'<p class="empty">Your list is empty. Go to Walk and tap the photo of each item that is low.</p>';
+  const ps=lines.sort(inOrder), big=ps.filter(p=>secOf(p).big), cart=ps.filter(p=>!secOf(p).big);
+  const part=(t,a)=>a.length?`<h2>${t}</h2>`+a.map(p=>line(p,'got','<button class="plain" data-act="none">None in back</button>')).join(''):'';
+  const both=big.length&&cart.length;
+  return progress(ps,'got','in the cart')+part(both?'Trip 1: big boxes':'Big boxes',big)+part(both?'Trip 2: drinks cart':'Drinks cart',cart);
+}
+function fill(lines){
+  const ps=lines.filter(p=>list[p.id].got).sort(inOrder);
+  if(!ps.length)return'<p class="empty">Nothing in the cart yet. Tick items in Back room and they show up here.</p>';
+  let h=progress(ps,'filled','on the shelf'),last;
+  for(const p of ps){const s=secOf(p);if(s!==last)h+=`<h2>${esc(s.name)}</h2>`;last=s;h+=line(p,'filled')}
+  return h+'<button class="tag wide" data-act="finish">Finish refill</button>';
+}
+function orderView(){
+  const ps=order.map(byId).filter(Boolean).sort(inOrder);
+  if(!ps.length)return'<p class="empty">Nothing to order. Items you mark "None in back" are kept here.</p>';
+  return'<p class="mute">Not in the back room. Remove an item when it comes in.</p>'+ps.map(p=>`<div class="line" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}</div></div><button data-act="unorder">Remove</button></div>`).join('')+'<button class="tag wide" data-act="copy">Copy order list</button>';
+}
+
+// ---------- list actions ----------
+function bump(p,n){
+  const l=list[p.id]||{qty:0,got:false,filled:false};
+  // Adding to something already collected means a fresh need, so it goes back on the pick list.
+  if(n>0&&(l.got||l.filled)){l.qty=l.filled?0:l.qty;l.got=l.filled=false}
+  l.qty=Math.max(0,l.qty+n);
+  if(l.qty)list[p.id]=l;else delete list[p.id];
+  saveKV();
+}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.tab){tab=b.dataset.tab;saveKV();render();scrollTo(0,0);return}
+  if(b.dataset.sec){section=b.dataset.sec;const x=$('#chips').scrollLeft;saveKV();render();scrollTo(0,0);$('#chips').scrollLeft=x;return}
+  const act=b.dataset.act;if(!act||!b.closest('main'))return;
+  const el=b.closest('[data-id]'),p=el&&byId(el.dataset.id),x=$('#chips').scrollLeft;
+  if(act==='new')return editSheet({});
+  if(act==='edit')return editSheet(p);
+  if(act==='plus')bump(p,1);
+  if(act==='minus')bump(p,-1);
+  if(act==='got'){const l=list[p.id];l.got=!l.got;if(!l.got)l.filled=false;saveKV()}
+  if(act==='filled'){list[p.id].filled=!list[p.id].filled;saveKV()}
+  if(act==='none'){const u=snapshotUndo();delete list[p.id];if(!order.includes(p.id))order.push(p.id);saveKV();toast('Moved to Order',u)}
+  if(act==='unorder'){const u=snapshotUndo();order=order.filter(i=>i!==p.id);saveKV();toast('Removed',u)}
+  if(act==='finish'){
+    const u=snapshotUndo();let kept=0;
+    for(const id in list)if(list[id].filled)delete list[id];else kept++;
+    if(!kept)tab='walk';
+    saveKV();toast(kept?`Cleared. ${kept} not done yet, still on the list.`:'Refill done. List cleared.',u);
+  }
+  if(act==='copy'){
+    const t='Out of stock:\n'+order.map(byId).filter(Boolean).sort(inOrder).map(p=>`- ${p.name} (${secOf(p).name})`).join('\n');
+    try{await navigator.clipboard.writeText(t);toast('Copied. Paste it in a text.')}catch{toast('Could not copy')}
+    return;
+  }
+  render();$('#chips').scrollLeft=x;
+});
+
+// ---------- photos ----------
+function shrink(src){ // fit into a white square, small enough to keep hundreds on the phone
+  return new Promise((ok,no)=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{
+    const S=440,c=document.createElement('canvas');c.width=c.height=S;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,S,S);
+    const k=Math.min(S/im.naturalWidth,S/im.naturalHeight),w=im.naturalWidth*k,h=im.naturalHeight*k;g.drawImage(im,(S-w)/2,(S-h)/2,w,h);
+    try{ok(c.toDataURL('image/jpeg',.8))}catch(e){no(e)}};im.onerror=()=>no(new Error('photo'));setTimeout(()=>no(new Error('photo timeout')),12000);im.src=src});
+}
+async function lookup(code){ // -> {name,img} | null when unknown; throws when offline
+  const get=async u=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),9000);try{return await fetch(u,{signal:c.signal})}finally{clearTimeout(t)}};
+  const r=await get(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,quantity,image_front_url`);
+  if(r.status===404)return null;
+  if(!r.ok)throw new Error('lookup '+r.status);
+  const p=(await r.json()).product;if(!p)return null;
+  const brand=(p.brands||'').split(',')[0].trim(),n=(p.product_name||'').trim();
+  const name=[n.toLowerCase().includes(brand.toLowerCase())?'':brand,n,p.quantity].filter(Boolean).join(' ');
+  let img='';if(p.image_front_url)try{img=await shrink(p.image_front_url)}catch{}
+  return name||img?{name,img}:null;
+}
+
+// ---------- barcodes ----------
+function norm(raw){ // UPC-A, UPC-E and EAN all become one 13-digit form; EAN-8 stays 8
+  let c=String(raw).replace(/\D/g,'');
+  if(c.length===12)c='0'+c;
+  if(c.length===14&&c[0]==='0')c=c.slice(1);
+  return c;
+}
+function upce(c){ // 8 digits: system, six data, check
+  if(c.length!==8)return c;const s=c[0],d=c.slice(1,7),k=c[7],l=d[5];
+  const m=l<'3'?d.slice(0,2)+l+'0000'+d.slice(2,5):l==='3'?d.slice(0,3)+'00000'+d.slice(3,5):l==='4'?d.slice(0,4)+'00000'+d[4]:d.slice(0,5)+'0000'+l;
+  return s+m+k;
+}
+let zx;
+const zxReady=()=>zx??=ZXingWASM.prepareZXingModule({overrides:{locateFile:f=>f.endsWith('.wasm')?new URL('vendor/zxing_reader.wasm',location.href).href:f},fireImmediately:true});
+async function decode(imgData){
+  await zxReady();
+  const r=await ZXingWASM.readBarcodes(imgData,{formats:['EAN13','UPCA','EAN8','UPCE'],tryHarder:true,maxNumberOfSymbols:1});
+  const x=r.find(v=>v.isValid!==false&&v.text);if(!x)return null;
+  const t=x.text.replace(/\D/g,'');
+  return norm(/UPC-?E/i.test(x.format)&&t.length===8?upce(t):t);
+}
+let stream,scanning=false,lastCode='',gone=0,seen='',busy=false;
+async function openScanner(){
+  $('#scanner').showModal();$('#scanmsg').textContent='Starting camera…';$('#light').hidden=true;seen='';lastCode='';gone=0;busy=false;
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+    if(!$('#scanner').open){s.getTracks().forEach(t=>t.stop());return}
+    stream=s;$('#cam').srcObject=s;await $('#cam').play();
+    const tr=s.getVideoTracks()[0];if(tr.getCapabilities?.().torch){$('#light').hidden=false;let on=false;$('#light').onclick=()=>{on=!on;tr.applyConstraints({advanced:[{torch:on}]}).catch(()=>{})}}
+    $('#scanmsg').textContent='Point at the barcode';scanning=true;loop();
+  }catch(e){
+    $('#scanmsg').textContent=e.name==='NotAllowedError'?'Camera is blocked. Allow it for this app, or type the number.':'Camera did not start. You can type the number.';
+  }
+}
+function closeScanner(){scanning=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('#cam').srcObject=null;if($('#scanner').open)$('#scanner').close()}
+const work=document.createElement('canvas'),wg=work.getContext('2d',{willReadFrequently:true});
+async function loop(){
+  while(scanning){
+    const v=$('#cam');
+    if(v.videoWidth&&!busy){
+      // Read only what sits inside the yellow frame (video is shown "cover").
+      const r=v.getBoundingClientRect(),a=$('.aim').getBoundingClientRect(),k=Math.max(r.width/v.videoWidth,r.height/v.videoHeight);
+      const ox=(v.videoWidth-r.width/k)/2,oy=(v.videoHeight-r.height/k)/2,w=Math.round(a.width/k),h=Math.round(a.height/k),z=Math.min(1,1100/w);
+      work.width=w*z;work.height=h*z;wg.drawImage(v,ox+(a.left-r.left)/k,oy+(a.top-r.top)/k,w,h,0,0,work.width,work.height);
+      let c=null;try{c=await decode(wg.getImageData(0,0,work.width,work.height))}catch(e){console.error(e);$('#scanmsg').textContent='Scanner could not load. Type the number.';scanning=false;break}
+      if(!scanning)break;
+      if(c){
+        // Two matching reads in a row. The same item counts again only after it leaves the frame.
+        gone=0;
+        if(c===seen&&c!==lastCode){lastCode=c;seen='';found(c)}else seen=c;
+      }else if(++gone>=6)lastCode='';
+    }
+    await new Promise(r=>setTimeout(r,90));
+  }
+}
+function found(code){
+  const p=products.find(x=>x.code===code);
+  if(p){bump(p,1);render();$('#scanmsg').textContent=`${p.name}: ${list[p.id].qty}`;navigator.vibrate?.(60);return}
+  busy=true;closeScanner();newFromCode(code);
+}
+function newFromCode(code){
+  const p=products.find(x=>x.code===code);
+  if(p){bump(p,1);section=secOf(p).id;tab='walk';saveKV();render();toast(`${p.name}: ${list[p.id].qty}`);return}
+  editSheet({code},true);
+}
+$('#scan').onclick=openScanner;$('#scandone').onclick=closeScanner;$('#scanner').addEventListener('cancel',e=>{e.preventDefault();closeScanner()});
+$('#typecode').onclick=()=>{closeScanner();
+  sheet(`<h2>Type the barcode number</h2><input type="text" id="codein" inputmode="numeric" autocomplete="off" aria-label="Barcode number"><button class="tag wide" id="go">Find</button><button class="wide" data-close>Cancel</button>`);
+  $('#codein').focus();
+  $('#go').onclick=()=>{let c=norm($('#codein').value);if(c.length!==8&&c.length!==13)return toast('Type all the digits, usually 12');$('#sheet').close();newFromCode(c)}};
+
+// ---------- sheets ----------
+let sheetNo=0;
+function sheet(html){sheetNo++;const s=$('#sheet');s.innerHTML=html;s.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>s.close());if(!s.open)s.showModal();s.scrollTop=0;return sheetNo}
+// The close event arrives late, so ignore it if another sheet has already opened.
+$('#sheet').addEventListener('close',()=>{if(!$('#sheet').open)sheetNo++});
+function editSheet(p,find){
+  const isNew=!p.id;let img=p.img||'';
+  const me=sheet(`<h2>${isNew?'New product':'Edit product'}</h2>
+  <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><p class="mute" id="look" role="status"></p></div></div>
+  <label for="pname">Name</label><input type="text" id="pname" value="${esc(p.name)}" autocomplete="off">
+  <label for="psec">Section</label><select id="psec">${sections.map(s=>`<option value="${s.id}" ${s.id===(p.section||section)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
+  ${p.code?`<p class="mute">Barcode ${esc(p.code)}</p>`:''}
+  <button class="tag wide" id="save">${isNew?'Save and add to list':'Save'}</button><button class="wide" data-close>Cancel</button>${isNew?'':'<button class="wide danger" id="del">Delete product</button>'}`);
+  const show=()=>$('#prev').innerHTML=img?`<img src="${esc(img)}" alt="">`:'<span>No photo</span>';show();
+  let own=false;
+  $('#shot').onchange=async e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f);try{const x=await shrink(u);if(me!==sheetNo)return;img=x;own=true;show();$('#look').textContent=''}catch{toast('Could not read that photo')}finally{URL.revokeObjectURL(u)}};
+  if(find){
+    $('#look').textContent='Looking for a photo online…';
+    lookup(p.code).then(r=>{if(me!==sheetNo)return;
+      if(!r){$('#look').textContent='Not found online. Take a photo.';return}
+      if(!$('#pname').value)$('#pname').value=r.name;
+      if(!own&&r.img){img=r.img;show()}
+      $('#look').textContent=own||r.img?'Check it matches your item.':'Name found, no photo. Take one.';
+    }).catch(()=>{if(me===sheetNo)$('#look').textContent='No signal. Take a photo or try later.'});
+  }
+  $('#save').onclick=()=>{
+    const name=$('#pname').value.trim();if(!name)return toast('Give it a name first');
+    const q={id:p.id||uid(),code:p.code||'',name,section:$('#psec').value,img};
+    if(isNew){products.push(q);bump(q,1)}else products[products.findIndex(x=>x.id===p.id)]=q;
+    section=q.section;tab='walk';saveProduct(q);saveKV();$('#sheet').close();render();
+  };
+  if(!isNew)$('#del').onclick=()=>{
+    const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);
+    tx('products','readwrite',s=>s.delete(p.id)).catch(fail);saveKV();$('#sheet').close();render();
+    toast('Deleted',()=>{products.push(old);saveProduct(old);u()});
+  };
+}
+$('#menu').onclick=()=>{
+  sheet(`<h2>Settings</h2><p class="mute">Section names, in the order you walk. Tick the ones that come as big boxes.</p>
+  <div id="secs"></div><button class="wide" id="addsec">Add section</button><button class="tag wide" id="savesec">Save sections</button>
+  <h2 style="margin-top:28px">Backup</h2><p class="mute">Products and photos live only on this phone. Save a copy now and then.</p>
+  <button class="wide" id="exp">Save backup file</button><label class="btn wide" for="imp" style="display:grid;place-items:center;min-height:48px;border-radius:12px;background:var(--soft)">Restore from backup</label><input class="file" type="file" id="imp" accept=".json,application/json">
+  <p class="mute">${products.length} products saved. Online photos: Open Food Facts, CC BY-SA.</p><button class="wide" data-close>Close</button>`);
+  const row=s=>`<div class="row2" style="margin:8px 0;align-items:center" data-s="${s.id}"><input type="text" value="${esc(s.name)}" aria-label="Section name"><input type="checkbox" ${s.big?'checked':''} aria-label="Big boxes" style="flex:none;width:28px;height:28px"></div>`;
+  $('#secs').innerHTML=sections.map(row).join('');
+  $('#addsec').onclick=()=>$('#secs').insertAdjacentHTML('beforeend',row({id:'s'+uid(),name:'',big:false}));
+  $('#savesec').onclick=()=>{
+    const old=Object.fromEntries(sections.map(s=>[s.id,s.name]));
+    sections=[...$('#secs').children].map(d=>({id:d.dataset.s,name:d.children[0].value.trim()||old[d.dataset.s]||'',big:d.children[1].checked})).filter(s=>s.name);
+    saveKV();$('#sheet').close();render();toast('Sections saved')};
+  $('#exp').onclick=async()=>{
+    const d=new Date(),n=`restock-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;
+    const f=new File([JSON.stringify({app:'restock',v:1,sections,products,list,order})],n,{type:'application/json'});
+    try{if(navigator.canShare?.({files:[f]}))return await navigator.share({files:[f]})}catch(e){if(e.name==='AbortError')return}
+    const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)};
+  $('#imp').onchange=async e=>{
+    try{const d=JSON.parse(await e.target.files[0].text());
+      if(d.app!=='restock'||!Array.isArray(d.products)||!Array.isArray(d.sections)||!d.sections.length)throw 0;
+      const ps=d.products.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id),code:String(p.code||''),name:String(p.name),section:String(p.section),img:/^data:image\//.test(p.img)?p.img:''}));
+      const have=new Set(ps.map(p=>p.id)),codes=new Set(ps.map(p=>p.code).filter(Boolean));
+      products=[...ps,...products.filter(p=>!have.has(p.id)&&!codes.has(p.code))];sections=d.sections.map(s=>({id:String(s.id),name:String(s.name),big:!!s.big}));
+      for(const id in list)if(!byId(id))delete list[id];order=order.filter(byId);
+      await tx('products','readwrite',s=>{s.clear();products.forEach(p=>s.put(p))});saveKV();$('#sheet').close();render();toast(`${ps.length} products restored`);
+    }catch{toast('That is not a Restock backup file')}};
+};
+
+// ---------- start ----------
+(async()=>{
+  try{
+    products=await tx('products','readonly',s=>s.getAll())||[];
+    const kv=k=>tx('kv','readonly',s=>s.get(k));
+    list=await kv('list')||{};order=await kv('order')||[];sections=await kv('sections')||DEFAULT_SECTIONS;
+    const ui=await kv('ui');if(ui){tab=TABS[ui.tab]?ui.tab:'walk';section=ui.section}
+    if(!sections.some(s=>s.id===section))section=sections[0].id;
+    navigator.storage?.persist?.().catch(()=>{});
+  }catch(e){fail(e)}
+  render();
+  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(console.error);
+  zxReady().catch?.(console.error);
+})();

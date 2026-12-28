@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Restock</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Restock">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101418" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1 id="title">Walk</h1><button id="menu" class="plain">Settings</button></header>
+<nav id="chips" aria-label="Sections"></nav>
+<main id="view"></main>
+<button id="scan" class="tag">Scan barcode</button>
+<footer id="tabs"></footer>
+<div id="toast" role="status"></div>
+<dialog id="sheet"></dialog>
+<dialog id="scanner">
+  <video id="cam" playsinline muted autoplay></video>
+  <div class="aim"></div>
+  <p id="scanmsg">Point at the barcode</p>
+  <div class="scanbar"><button id="typecode">Type number</button><button id="light" hidden>Light</button><button id="scandone" class="tag">Done</button></div>
+</dialog>
+<script src="vendor/zxing.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
