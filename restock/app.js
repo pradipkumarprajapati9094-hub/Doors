@@ -7,7 +7,8 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const DEFAULT_SECTIONS=['Beer','Vodka','Beer cave','Milk','Gatorade','Rockstar + energy','Red Bull','Monster','Pop 500 ml','Pop big bottles']
   .map((name,i)=>({id:'s'+(i+1),name,big:name==='Beer cave'}));
 let sections=DEFAULT_SECTIONS, products=[], list={}, order=[]; // list: id -> {qty,got,filled}
-let tab='walk', section='s1', dbh;
+let tab='walk', section='s1', dbh, touched=0, unsaved=0, query=''; // touched: last use; unsaved: products changed since the last backup
+const RESET_HOURS=10; // a new shift, not midnight: his shifts run past midnight
 const db=()=>dbh??=new Promise((ok,no)=>{
   const r=indexedDB.open('restock-app',1);
   r.onupgradeneeded=()=>{r.result.createObjectStore('products',{keyPath:'id'});r.result.createObjectStore('kv')};
@@ -18,7 +19,7 @@ async function tx(store,mode,fn){
   return new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r?.result);t.onerror=t.onabort=()=>no(t.error)});
 }
 const fail=e=>{console.error(e);toast('Could not save on this phone. Check free storage.')};
-const saveKV=()=>tx('kv','readwrite',s=>{s.put(list,'list');s.put(order,'order');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
+const saveKV=()=>tx('kv','readwrite',s=>{touched=Date.now();s.put(touched,'touched');s.put(unsaved,'unsaved');s.put(list,'list');s.put(order,'order');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
 const saveProduct=p=>tx('products','readwrite',s=>s.put(p)).catch(fail);
 const byId=id=>products.find(p=>p.id===id);
 const secOf=p=>sections.find(s=>s.id===p.section)||sections[0];
@@ -26,15 +27,22 @@ const secIdx=p=>sections.indexOf(secOf(p));
 const inOrder=(a,b)=>secIdx(a)-secIdx(b)||a.name.localeCompare(b.name);
 
 // ---------- small UI helpers ----------
-let toastT;
-function toast(msg,undo){
-  const t=$('#toast');t.innerHTML=`<span>${esc(msg)}</span>${undo?'<button>Undo</button>':''}`;
-  t.style.display='flex';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',undo?7000:2800);
+let toastT;const toastEl=$('#toast');
+function toast(msg,undo,ms){
+  const t=toastEl;($('dialog[open]')||document.body).append(t);t.innerHTML=`<span>${esc(msg)}</span>${undo?'<button>Undo</button>':''}`;
+  t.style.display='flex';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',ms||(undo?7000:2800));
   if(undo)t.querySelector('button').onclick=()=>{undo();t.style.display='none'};
 }
 const pic=p=>p.img?`<img src="${esc(p.img)}" alt="">`:`<span>${esc(p.name)}</span>`;
 const unit=(p,n)=>secOf(p).big?(n===1?'box':'boxes'):'';
 function snapshotUndo(){const l=structuredClone(list),o=[...order];return()=>{list=l;order=o;saveKV();render()}}
+
+// A list nobody touched for RESET_HOURS belongs to the last shift. Products, photos and Order stay.
+function freshShift(){
+  if(!touched||Date.now()-touched<RESET_HOURS*36e5||!Object.keys(list).length)return;
+  const u=snapshotUndo();list={};tab='walk';saveKV();render();toast('New shift: list cleared. Products are saved.',u,15000);
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)freshShift()});
 
 // ---------- screens ----------
 const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Order'};
@@ -46,18 +54,27 @@ function render(){
   $('#scan').hidden=tab!=='walk';
   const chips=$('#chips');chips.hidden=tab!=='walk';
   if(tab==='walk'){
-    chips.innerHTML=sections.map(s=>{const n=lines.filter(p=>secOf(p)===s).length;return`<button data-sec="${s.id}" aria-pressed="${s.id===section}">${esc(s.name)}${n?`<b>${n}</b>`:''}</button>`}).join('');
+    chips.innerHTML=`<button data-sec="all" aria-pressed="${section==='all'}">All</button>`+sections.map(s=>{const n=lines.filter(p=>secOf(p)===s).length;return`<button data-sec="${s.id}" aria-pressed="${s.id===section}">${esc(s.name)}${n?`<b>${n}</b>`:''}</button>`}).join('');
   }
   $('#view').innerHTML={walk,back,fill,order:orderView}[tab](lines);
 }
+const showCode=c=>c&&c.length===13&&c[0]==='0'?c.slice(1):c||''; // as printed on Canadian packs
 function card(p){
   const q=list[p.id]?.qty||0;
   return`<div class="item ${q?'on':''}" data-id="${p.id}"><button class="pic" data-act="plus" aria-label="Add one ${esc(p.name)}">${pic(p)}</button>${q?`<div class="qty">${q}</div>`:''}
-  <div class="name">${esc(p.name)}</div><div class="row2">${q?'<button class="minus" data-act="minus" aria-label="Take one off">−</button>':''}<button data-act="edit">Edit</button></div></div>`;
+  <div class="name">${esc(p.name)}</div>${section==='all'?`<div class="code">${esc(showCode(p.code)||'No barcode')}</div>`:''}<div class="row2">${q?'<button class="minus" data-act="minus" aria-label="Take one off">−</button>':''}<button data-act="edit">Edit</button></div></div>`;
+}
+function allCards(){
+  const q=query.toLowerCase().trim(),ps=products.filter(p=>!q||p.name.toLowerCase().includes(q)||(p.code||'').includes(q)).sort(inOrder);
+  return ps.map(card).join('')||'<p class="mute">Nothing found.</p>';
+}
+function backupNote(){
+  return unsaved>=10?`<div class="note"><p>${unsaved} products are not backed up. If the app is removed from this phone, their photos go too.</p><button class="tag" data-act="backup">Save backup</button></div>`:'';
 }
 function walk(){
+  if(section==='all')return backupNote()+`<input type="text" id="find" placeholder="Search name or barcode" aria-label="Search products" autocomplete="off" value="${esc(query)}"><p class="mute">${products.length} products saved</p><div class="grid" id="all">${allCards()}</div>`;
   const s=sections.find(x=>x.id===section)||sections[0], ps=products.filter(p=>secOf(p)===s).sort(inOrder);
-  return (ps.length?'':`<p class="empty">No products in ${esc(s.name)} yet. Scan one, or add it with a photo.</p>`)+
+  return backupNote()+(ps.length?'':`<p class="empty">No products in ${esc(s.name)} yet. Scan one, or add it with a photo.</p>`)+
     `<div class="grid">${ps.map(card).join('')}<div class="item"><button class="add" data-act="new">Add product</button></div></div>`;
 }
 function line(p,key,extra=''){
@@ -98,12 +115,14 @@ function bump(p,n){
   if(l.qty)list[p.id]=l;else delete list[p.id];
   saveKV();
 }
+document.addEventListener('input',e=>{if(e.target.id==='find'){query=e.target.value;$('#all').innerHTML=allCards()}});
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.dataset.tab){tab=b.dataset.tab;saveKV();render();scrollTo(0,0);return}
   if(b.dataset.sec){section=b.dataset.sec;const x=$('#chips').scrollLeft;saveKV();render();scrollTo(0,0);$('#chips').scrollLeft=x;return}
   const act=b.dataset.act;if(!act||!b.closest('main'))return;
   const el=b.closest('[data-id]'),p=el&&byId(el.dataset.id),x=$('#chips').scrollLeft;
+  if(act==='backup')return backup();
   if(act==='new')return editSheet({});
   if(act==='edit')return editSheet(p);
   if(act==='plus')bump(p,1);
@@ -227,7 +246,7 @@ function editSheet(p,find){
   <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><p class="mute" id="look" role="status"></p></div></div>
   <label for="pname">Name</label><input type="text" id="pname" value="${esc(p.name)}" autocomplete="off">
   <label for="psec">Section</label><select id="psec">${sections.map(s=>`<option value="${s.id}" ${s.id===(p.section||section)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
-  ${p.code?`<p class="mute">Barcode ${esc(p.code)}</p>`:''}
+  <label for="pcode">Barcode number</label><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional">
   <button class="tag wide" id="save">${isNew?'Save and add to list':'Save'}</button><button class="wide" data-close>Cancel</button>${isNew?'':'<button class="wide danger" id="del">Delete product</button>'}`);
   const show=()=>$('#prev').innerHTML=img?`<img src="${esc(img)}" alt="">`:'<span>No photo</span>';show();
   let own=false;
@@ -243,15 +262,26 @@ function editSheet(p,find){
   }
   $('#save').onclick=()=>{
     const name=$('#pname').value.trim();if(!name)return toast('Give it a name first');
-    const q={id:p.id||uid(),code:p.code||'',name,section:$('#psec').value,img};
+    const code=norm($('#pcode').value);
+    if(code&&code.length!==8&&code.length!==13)return toast('That barcode is missing digits');
+    const same=code&&products.find(x=>x.code===code&&x.id!==p.id);if(same)return toast(`${same.name} already has that barcode`);
+    const q={id:p.id||uid(),code,name,section:$('#psec').value,img};
     if(isNew){products.push(q);bump(q,1)}else products[products.findIndex(x=>x.id===p.id)]=q;
-    section=q.section;tab='walk';saveProduct(q);saveKV();$('#sheet').close();render();
+    if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();
   };
   if(!isNew)$('#del').onclick=()=>{
     const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);
     tx('products','readwrite',s=>s.delete(p.id)).catch(fail);saveKV();$('#sheet').close();render();
     toast('Deleted',()=>{products.push(old);saveProduct(old);u()});
   };
+}
+async function backup(){
+  const done=()=>{unsaved=0;saveKV();if($('#sheet').open)$('#sheet').close();render();toast('Backup saved')};
+    const d=new Date(),n=`restock-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;
+    const f=new File([JSON.stringify({app:'restock',v:1,sections,products,list,order})],n,{type:'application/json'});
+    try{if(navigator.canShare?.({files:[f]})){await navigator.share({files:[f]});return done()}}catch(e){if(e.name==='AbortError')return}
+    const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);
+  done();
 }
 $('#menu').onclick=()=>{
   sheet(`<h2>Settings</h2><p class="mute">Section names, in the order you walk. Tick the ones that come as big boxes.</p>
@@ -266,11 +296,7 @@ $('#menu').onclick=()=>{
     const old=Object.fromEntries(sections.map(s=>[s.id,s.name]));
     sections=[...$('#secs').children].map(d=>({id:d.dataset.s,name:d.children[0].value.trim()||old[d.dataset.s]||'',big:d.children[1].checked})).filter(s=>s.name);
     saveKV();$('#sheet').close();render();toast('Sections saved')};
-  $('#exp').onclick=async()=>{
-    const d=new Date(),n=`restock-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;
-    const f=new File([JSON.stringify({app:'restock',v:1,sections,products,list,order})],n,{type:'application/json'});
-    try{if(navigator.canShare?.({files:[f]}))return await navigator.share({files:[f]})}catch(e){if(e.name==='AbortError')return}
-    const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)};
+  $('#exp').onclick=backup;
   $('#imp').onchange=async e=>{
     try{const d=JSON.parse(await e.target.files[0].text());
       if(d.app!=='restock'||!Array.isArray(d.products)||!Array.isArray(d.sections)||!d.sections.length)throw 0;
@@ -288,11 +314,16 @@ $('#menu').onclick=()=>{
     products=await tx('products','readonly',s=>s.getAll())||[];
     const kv=k=>tx('kv','readonly',s=>s.get(k));
     list=await kv('list')||{};order=await kv('order')||[];sections=await kv('sections')||DEFAULT_SECTIONS;
+    touched=await kv('touched')||Date.now();unsaved=await kv('unsaved')??products.length;
     const ui=await kv('ui');if(ui){tab=TABS[ui.tab]?ui.tab:'walk';section=ui.section}
-    if(!sections.some(s=>s.id===section))section=sections[0].id;
+    if(section!=='all'&&!sections.some(s=>s.id===section))section=sections[0].id;
     navigator.storage?.persist?.().catch(()=>{});
   }catch(e){fail(e)}
-  render();
-  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(console.error);
+  render();freshShift();
+  if('serviceWorker'in navigator){
+    // When an update arrives, load it straight away unless something is open.
+    if(navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!document.querySelector('dialog[open]'))location.reload()},{once:true});
+    navigator.serviceWorker.register('sw.js').catch(console.error);
+  }
   zxReady().catch?.(console.error);
 })();
