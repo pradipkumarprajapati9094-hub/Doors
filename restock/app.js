@@ -150,19 +150,59 @@ function shrink(src){ // fit into a white square, small enough to keep hundreds 
   return new Promise((ok,no)=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{
     const S=440,c=document.createElement('canvas');c.width=c.height=S;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,S,S);
     const k=Math.min(S/im.naturalWidth,S/im.naturalHeight),w=im.naturalWidth*k,h=im.naturalHeight*k;g.drawImage(im,(S-w)/2,(S-h)/2,w,h);
-    try{ok(c.toDataURL('image/jpeg',.8))}catch(e){no(e)}};im.onerror=()=>no(new Error('photo'));setTimeout(()=>no(new Error('photo timeout')),12000);im.src=src});
+    try{ok(c.toDataURL('image/jpeg',.8))}catch(e){no(e)}};im.onerror=()=>no(new Error('photo'));setTimeout(()=>{no(new Error('photo timeout'));im.src=''},12000);im.src=src});
 }
-async function lookup(code){ // -> {name,img} | null when unknown; throws when offline
-  const get=async u=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),9000);try{return await fetch(u,{signal:c.signal})}finally{clearTimeout(t)}};
-  const r=await get(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,brands,quantity,image_front_url`);
-  if(r.status===404)return null;
-  if(!r.ok)throw new Error('lookup '+r.status);
-  const p=(await r.json()).product;if(!p)return null;
-  const brand=(p.brands||'').split(',')[0].trim(),n=(p.product_name||'').trim();
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function getJSON(u,ms){ // -> parsed body | null when the server says "not found"; throws on weak signal or server trouble
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
+  try{const r=await fetch(u,{signal:c.signal,cache:'no-store'});if(r.status===404)return null;if(!r.ok)throw new Error('http '+r.status);return await r.json()}finally{clearTimeout(t)}
+}
+const FIELDS='product_name,brands,quantity,image_front_url,image_url,selected_images';
+const SOURCES=[ // two separate servers of the same free database
+  async(c,ms)=>(await getJSON(`https://world.openfoodfacts.org/api/v2/product/${c}.json?fields=${FIELDS}`,ms))?.product||null,
+  async(c,ms)=>(await getJSON(`https://search.openfoodfacts.org/search?q=code:${c}&page_size=1&fields=code,${FIELDS}`,ms))?.hits?.find(h=>norm(h.code)===c)||null,
+];
+const photoLinks=p=>{ // best first: front of pack, any language, then the small copy
+  const f=p.selected_images?.front||{},v=o=>Object.values(o||{});
+  return[...new Set([p.image_front_url,...v(f.display),p.image_url,...v(f.small)])].filter(u=>/^https:\/\/images\./.test(u||''));
+};
+const TRIES=[7000,10000,15000];
+// -> {name,img,more} | null when really not in the database. "more": a photo exists but did not load. Throws when there is no usable signal.
+async function lookup(code,say=()=>{}){
+  let p,answered=false;
+  for(let n=0;n<TRIES.length&&!p;n++){
+    if(n){say(`Weak signal, trying again (${n+1} of ${TRIES.length})…`);await wait(700*n)}
+    // Second server joins from the second try, or when the first one says "not found".
+    try{p=await SOURCES[0](code,TRIES[n]);answered=true}catch(e){console.warn('lookup',e.message)}
+    if(!p&&(n||answered))try{p=await SOURCES[1](code,TRIES[n]);if(p)break}catch(e){console.warn('search',e.message)}
+    if(!p&&answered)return null;
+  }
+  if(!p)throw new Error('no signal');
+  const brand=(Array.isArray(p.brands)?p.brands[0]:p.brands||'').split(',')[0].trim(),n=(p.product_name||'').trim();
   const name=[n.toLowerCase().includes(brand.toLowerCase())?'':brand,n,p.quantity].filter(Boolean).join(' ');
-  let img='';if(p.image_front_url)try{img=await shrink(p.image_front_url)}catch{}
-  return name||img?{name,img}:null;
+  const links=photoLinks(p);let img='';
+  for(let k=0;k<3&&links.length&&!img;k++){
+    if(k){say('Found it. Photo is slow, trying again…');await wait(600*k)}
+    for(const u of links.slice(0,k?4:1))try{img=await shrink(u);break}catch(e){console.warn(e.message)}
+  }
+  return name||img?{name,img,more:!img&&links.length>0}:null;
 }
+
+// Products saved without a photo because of bad signal: keep looking quietly until one arrives.
+let filling=false;
+async function fillMissing(){
+  if(filling||navigator.onLine===false)return;filling=true;
+  try{
+    for(const p of products.filter(p=>p.look!==false&&p.code&&!p.img)){
+      let r;try{r=await lookup(p.code)}catch{break} // still no signal, try later
+      const q=byId(p.id);if(!q||q.img||q.code!==p.code)continue;
+      if(r?.img){q.img=r.img;q.look=false;if(/^Item \d+$/.test(q.name)&&r.name)q.name=r.name;await saveProduct(q);toast(`Photo found: ${q.name}`);if(!$('dialog[open]')&&document.activeElement?.id!=='find')render()}
+      else if(!r?.more){q.look=false;await saveProduct(q)} // really not online
+      await wait(700);
+    }
+  }finally{filling=false}
+}
+addEventListener('online',fillMissing);setInterval(()=>{if(!document.hidden)fillMissing()},45000);
 
 // ---------- barcodes ----------
 function norm(raw){ // UPC-A, UPC-E and EAN all become one 13-digit form; EAN-8 stays 8
@@ -243,7 +283,7 @@ $('#sheet').addEventListener('close',()=>{if(!$('#sheet').open)sheetNo++});
 function editSheet(p,find){
   const isNew=!p.id;let img=p.img||'';
   const me=sheet(`<h2>${isNew?'New product':'Edit product'}</h2>
-  <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><p class="mute" id="look" role="status"></p></div></div>
+  <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><button id="again" style="width:100%;margin-top:8px" ${isNew?'hidden':''}>Search online</button></div></div><p class="mute" id="look" role="status"></p>
   <label for="pname">Name</label><input type="text" id="pname" value="${esc(p.name)}" autocomplete="off">
   <label for="psec">Section</label><select id="psec">${sections.map(s=>`<option value="${s.id}" ${s.id===(p.section||section)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
   <label for="pcode">Barcode number</label><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional">
@@ -251,23 +291,28 @@ function editSheet(p,find){
   const show=()=>$('#prev').innerHTML=img?`<img src="${esc(img)}" alt="">`:'<span>No photo</span>';show();
   let own=false;
   $('#shot').onchange=async e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f);try{const x=await shrink(u);if(me!==sheetNo)return;img=x;own=true;show();$('#look').textContent=''}catch{toast('Could not read that photo')}finally{URL.revokeObjectURL(u)}};
-  if(find){
-    $('#look').textContent='Looking for a photo online…';
-    lookup(p.code).then(r=>{if(me!==sheetNo)return;
-      if(!r){$('#look').textContent='Not found online. Take a photo.';return}
+  let look=!!p.look;
+  const search=()=>{
+    const code=norm($('#pcode').value);if(code.length!==8&&code.length!==13)return toast('Type the barcode number first');
+    const b=$('#again');b.hidden=true;look=true;$('#look').textContent='Looking for a photo online…';
+    lookup(code,t=>{if(me===sheetNo)$('#look').textContent=t}).then(r=>{if(me!==sheetNo)return;
+      if(!r){look=false;b.hidden=false;$('#look').textContent='Not in the online database. Take a photo once and it stays saved.';return}
       if(!$('#pname').value)$('#pname').value=r.name;
       if(!own&&r.img){img=r.img;show()}
-      $('#look').textContent=own||r.img?'Check it matches your item.':'Name found, no photo. Take one.';
-    }).catch(()=>{if(me===sheetNo)$('#look').textContent='No signal. Take a photo or try later.'});
-  }
+      look=r.more;b.hidden=!!r.img;
+      $('#look').textContent=own||r.img?'Check it matches your item.':r.more?'Found it, but the photo did not load. Save it and the app will keep trying.':'Name found, no photo online. Take one.';
+    }).catch(()=>{if(me===sheetNo){b.hidden=false;$('#look').textContent='No signal. Save it now and the app will add the photo later.'}});
+  };
+  $('#again').onclick=search;
+  if(find)search();
   $('#save').onclick=()=>{
-    const name=$('#pname').value.trim();if(!name)return toast('Give it a name first');
+    let name=$('#pname').value.trim();if(!name&&look)name='Item '+norm($('#pcode').value).slice(-5);if(!name)return toast('Give it a name first');
     const code=norm($('#pcode').value);
     if(code&&code.length!==8&&code.length!==13)return toast('That barcode is missing digits');
     const same=code&&products.find(x=>x.code===code&&x.id!==p.id);if(same)return toast(`${same.name} already has that barcode`);
-    const q={id:p.id||uid(),code,name,section:$('#psec').value,img};
+    const q={id:p.id||uid(),code,name,section:$('#psec').value,img,look:look&&!img&&!!code};
     if(isNew){products.push(q);bump(q,1)}else products[products.findIndex(x=>x.id===p.id)]=q;
-    if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();
+    if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();fillMissing();
   };
   if(!isNew)$('#del').onclick=()=>{
     const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);
@@ -300,7 +345,7 @@ $('#menu').onclick=()=>{
   $('#imp').onchange=async e=>{
     try{const d=JSON.parse(await e.target.files[0].text());
       if(d.app!=='restock'||!Array.isArray(d.products)||!Array.isArray(d.sections)||!d.sections.length)throw 0;
-      const ps=d.products.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id),code:String(p.code||''),name:String(p.name),section:String(p.section),img:/^data:image\//.test(p.img)?p.img:''}));
+      const ps=d.products.filter(p=>p&&p.id&&p.name).map(p=>({id:String(p.id),code:String(p.code||''),name:String(p.name),section:String(p.section),look:!!p.look,img:/^data:image\//.test(p.img)?p.img:''}));
       const have=new Set(ps.map(p=>p.id)),codes=new Set(ps.map(p=>p.code).filter(Boolean));
       products=[...ps,...products.filter(p=>!have.has(p.id)&&!codes.has(p.code))];sections=d.sections.map(s=>({id:String(s.id),name:String(s.name),big:!!s.big}));
       for(const id in list)if(!byId(id))delete list[id];order=order.filter(byId);
@@ -319,7 +364,7 @@ $('#menu').onclick=()=>{
     if(section!=='all'&&!sections.some(s=>s.id===section))section=sections[0].id;
     navigator.storage?.persist?.().catch(()=>{});
   }catch(e){fail(e)}
-  render();freshShift();
+  render();freshShift();fillMissing();
   if('serviceWorker'in navigator){
     // When an update arrives, load it straight away unless something is open.
     if(navigator.serviceWorker.controller)navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!document.querySelector('dialog[open]'))location.reload()},{once:true});
