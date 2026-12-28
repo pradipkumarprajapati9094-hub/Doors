@@ -15,7 +15,7 @@ function withNewSections(a){
   }
   return a;
 }
-let sections=DEFAULT_SECTIONS, products=[], list={}, order=[]; // list: id -> {qty,got,filled}
+let sections=DEFAULT_SECTIONS, products=[], list={}, order=[], need={}; // list: id -> {qty,got,filled}; need: id -> {qty,since} for items on the delivery list
 let tab='walk', section='s1', dbh, touched=0, unsaved=0, query=''; // touched: last use; unsaved: products changed since the last backup
 const RESET_HOURS=10; // a new shift, not midnight: his shifts run past midnight
 const db=()=>dbh??=new Promise((ok,no)=>{
@@ -28,7 +28,7 @@ async function tx(store,mode,fn){
   return new Promise((ok,no)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r?.result);t.onerror=t.onabort=()=>no(t.error)});
 }
 const fail=e=>{console.error(e);toast('Could not save on this phone. Check free storage.')};
-const saveKV=()=>tx('kv','readwrite',s=>{touched=Date.now();s.put(touched,'touched');s.put(unsaved,'unsaved');s.put(list,'list');s.put(order,'order');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
+const saveKV=()=>tx('kv','readwrite',s=>{touched=Date.now();s.put(touched,'touched');s.put(unsaved,'unsaved');s.put(list,'list');s.put(order,'order');s.put(need,'need');s.put(sections,'sections');s.put({tab,section},'ui')}).catch(fail);
 const saveProduct=p=>tx('products','readwrite',s=>s.put(p)).catch(fail);
 const byId=id=>products.find(p=>p.id===id);
 const secOf=p=>sections.find(s=>s.id===p.section)||sections[0];
@@ -44,7 +44,7 @@ function toast(msg,undo,ms){
 }
 const pic=p=>p.img?`<img src="${esc(p.img)}" alt="">`:`<span>${esc(p.name)}</span>`;
 const unit=(p,n)=>secOf(p).big?(n===1?'box':'boxes'):'';
-function snapshotUndo(){const l=structuredClone(list),o=[...order];return()=>{list=l;order=o;saveKV();render()}}
+function snapshotUndo(){const l=structuredClone(list),o=[...order],nd=structuredClone(need);return()=>{list=l;order=o;need=nd;saveKV();render()}}
 
 // A list nobody touched for RESET_HOURS belongs to the last shift. Products, photos and Order stay.
 function freshShift(){
@@ -54,7 +54,7 @@ function freshShift(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)freshShift()});
 
 // ---------- screens ----------
-const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Order'};
+const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Delivery'};
 function render(){
   const lines=products.filter(p=>list[p.id]);
   const left={walk:0,back:lines.filter(p=>!list[p.id].got).length,fill:lines.filter(p=>list[p.id].got&&!list[p.id].filled).length,order:order.length};
@@ -98,7 +98,7 @@ function progress(ps,key,word){
 function back(lines){
   if(!lines.length)return'<p class="empty">Your list is empty. Go to Walk and tap the photo of each item that is low.</p>';
   const ps=lines.sort(inOrder), big=ps.filter(p=>secOf(p).big), frozen=ps.filter(p=>secOf(p).frozen&&!secOf(p).big), cart=ps.filter(p=>!secOf(p).big&&!secOf(p).frozen);
-  const part=(t,a)=>a.length?`<h2>${t}</h2>`+a.map(p=>line(p,'got','<button class="plain" data-act="none">None in back</button>')).join(''):'';
+  const part=(t,a)=>a.length?`<h2>${t}</h2>`+a.map(p=>line(p,'got','<button class="none" data-act="none">Not found, order it</button>')).join(''):'';
   const trips=[['big boxes',big],['cart',cart],['frozen, get this last',frozen]].filter(t=>t[1].length);
   return progress(ps,'got','in the cart')+trips.map(([t,a],i)=>part(trips.length>1?`Trip ${i+1}: ${t}`:t[0].toUpperCase()+t.slice(1),a)).join('');
 }
@@ -109,10 +109,12 @@ function fill(lines){
   for(const p of ps){const s=secOf(p);if(s!==last)h+=`<h2>${esc(s.name)}</h2>`;last=s;h+=line(p,'filled')}
   return h+'<button class="tag wide" data-act="finish">Finish refill</button>';
 }
+const dayText=t=>new Date(t).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'});
 function orderView(){
   const ps=order.map(byId).filter(Boolean).sort(inOrder);
-  if(!ps.length)return'<p class="empty">Nothing to order. Items you mark "None in back" are kept here.</p>';
-  return'<p class="mute">Not in the back room. Remove an item when it comes in.</p>'+ps.map(p=>`<div class="line" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}</div></div><button data-act="unorder">Remove</button></div>`).join('')+'<button class="tag wide" data-act="copy">Copy order list</button>';
+  if(!ps.length)return'<p class="empty">Nothing to order. In Back room, tap "Not found, order it" on anything you could not find.</p>';
+  return`<p class="mute">${ps.length} ${ps.length===1?'item':'items'} to order. Tap Arrived when it comes in.</p>`+ps.map(p=>{const n=need[p.id]||{},q=n.qty||1;return`<div class="line top" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="x">${q} ${unit(p,q)}</div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}${n.since?`, since ${dayText(n.since)}`:''}</div>
+  <div class="row2 step"><button data-act="less" aria-label="Order one less">−</button><button data-act="more" aria-label="Order one more">+</button><button data-act="unorder">Arrived</button></div></div></div>`}).join('')+'<button class="tag wide" data-act="copy">Copy delivery list</button>';
 }
 
 // ---------- list actions ----------
@@ -138,8 +140,14 @@ document.addEventListener('click',async e=>{
   if(act==='minus')bump(p,-1);
   if(act==='got'){const l=list[p.id];l.got=!l.got;if(!l.got)l.filled=false;saveKV()}
   if(act==='filled'){list[p.id].filled=!list[p.id].filled;saveKV()}
-  if(act==='none'){const u=snapshotUndo();delete list[p.id];if(!order.includes(p.id))order.push(p.id);saveKV();toast('Moved to Order',u)}
-  if(act==='unorder'){const u=snapshotUndo();order=order.filter(i=>i!==p.id);saveKV();toast('Removed',u)}
+  if(act==='none'){
+    const u=snapshotUndo(),q=list[p.id].qty;delete list[p.id];
+    if(!order.includes(p.id)){order.push(p.id);need[p.id]={qty:q,since:Date.now()}}
+    else need[p.id]={...need[p.id],qty:Math.max(q,need[p.id]?.qty||1)}; // still missing from an earlier shift: do not count it twice
+    saveKV();toast('Added to Delivery',u);
+  }
+  if(act==='more'||act==='less'){const n=need[p.id]||{};need[p.id]={...n,qty:Math.max(1,(n.qty||1)+(act==='more'?1:-1))};saveKV()}
+  if(act==='unorder'){const u=snapshotUndo();order=order.filter(i=>i!==p.id);delete need[p.id];saveKV();toast('Arrived. Taken off the list.',u)}
   if(act==='finish'){
     const u=snapshotUndo();let kept=0;
     for(const id in list)if(list[id].filled)delete list[id];else kept++;
@@ -147,7 +155,7 @@ document.addEventListener('click',async e=>{
     saveKV();toast(kept?`Cleared. ${kept} not done yet, still on the list.`:'Refill done. List cleared.',u);
   }
   if(act==='copy'){
-    const t='Out of stock:\n'+order.map(byId).filter(Boolean).sort(inOrder).map(p=>`- ${p.name} (${secOf(p).name})`).join('\n');
+    const t=`Needed for delivery (${dayText(Date.now())}):\n`+order.map(byId).filter(Boolean).sort(inOrder).map(p=>{const q=need[p.id]?.qty||1;return`- ${q} ${unit(p,q)?unit(p,q)+' of ':'x '}${p.name} (${secOf(p).name})`}).join('\n');
     try{await navigator.clipboard.writeText(t);toast('Copied. Paste it in a text.')}catch{toast('Could not copy')}
     return;
   }
@@ -324,7 +332,7 @@ function editSheet(p,find){
     if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();fillMissing();
   };
   if(!isNew)$('#del').onclick=()=>{
-    const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);
+    const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);delete need[p.id];
     tx('products','readwrite',s=>s.delete(p.id)).catch(fail);saveKV();$('#sheet').close();render();
     toast('Deleted',()=>{products.push(old);saveProduct(old);u()});
   };
@@ -332,7 +340,7 @@ function editSheet(p,find){
 async function backup(){
   const done=()=>{unsaved=0;saveKV();if($('#sheet').open)$('#sheet').close();render();toast('Backup saved')};
     const d=new Date(),n=`restock-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`;
-    const f=new File([JSON.stringify({app:'restock',v:1,sections,products,list,order})],n,{type:'application/json'});
+    const f=new File([JSON.stringify({app:'restock',v:1,sections,products,list,order,need})],n,{type:'application/json'});
     try{if(navigator.canShare?.({files:[f]})){await navigator.share({files:[f]});return done()}}catch(e){if(e.name==='AbortError')return}
     const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);
   done();
@@ -367,7 +375,7 @@ $('#menu').onclick=()=>{
   try{
     products=await tx('products','readonly',s=>s.getAll())||[];
     const kv=k=>tx('kv','readonly',s=>s.get(k));
-    list=await kv('list')||{};order=await kv('order')||[];sections=await kv('sections')||DEFAULT_SECTIONS;
+    list=await kv('list')||{};order=await kv('order')||[];need=await kv('need')||{};sections=await kv('sections')||DEFAULT_SECTIONS;
     if(!sections.some(s=>s.frozen))sections=withNewSections([...sections]);
     touched=await kv('touched')||Date.now();unsaved=await kv('unsaved')??products.length;
     const ui=await kv('ui');if(ui){tab=TABS[ui.tab]?ui.tab:'walk';section=ui.section}

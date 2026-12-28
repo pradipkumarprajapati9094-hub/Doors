@@ -67,3 +67,6 @@ input[type=text],input[type=number],select{width:100%;min-height:50px;font-size:
 .code{font-size:14px;color:var(--mute);margin:0 0 6px;font-variant-numeric:tabular-nums;-webkit-user-select:text;user-select:text}
 #find{margin-bottom:4px}
 .note{background:var(--soft);border-radius:14px;padding:10px 14px 14px;margin:4px 0 16px}
+.none{margin-top:8px;font-size:15px;padding:0 12px;min-height:44px}
+.line.top{grid-template-columns:92px 1fr;align-items:start}
+.step{margin-top:8px}.step button{flex:none;min-width:52px}.step button:last-child{flex:1;font-size:16px}

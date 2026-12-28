@@ -5,5 +5,5 @@ Phone web app for refilling the cooler: tap photos of low items while walking, c
 - Photos and names come from Open Food Facts by barcode: up to 3 tries on 2 servers, and products saved without signal are filled in later. Otherwise take your own.
 - Everything is saved on the phone (IndexedDB) and works offline after the first open.
 - After changing any file, raise `V` in `sw.js` so phones get the update.
-- The refill list clears itself after 10 hours unused (a new shift). Products, photos, barcodes and the Order list stay.
+- The refill list clears itself after 10 hours unused (a new shift). Products, photos, barcodes and the Delivery list stay.
 - No stock counts, sales or logins in version 1, on purpose.
