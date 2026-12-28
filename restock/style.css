@@ -70,3 +70,4 @@ input[type=text],input[type=number],select{width:100%;min-height:50px;font-size:
 .none{margin-top:8px;font-size:15px;padding:0 12px;min-height:44px}
 .line.top{grid-template-columns:92px 1fr;align-items:start}
 .step{margin-top:8px}.step button{flex:none;min-width:52px}.step button:last-child{flex:1;font-size:16px}
+.sheets img{display:block;width:100%;margin-top:16px;border:1px solid var(--soft);border-radius:12px;-webkit-touch-callout:default}

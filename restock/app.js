@@ -114,7 +114,7 @@ function orderView(){
   const ps=order.map(byId).filter(Boolean).sort(inOrder);
   if(!ps.length)return'<p class="empty">Nothing to order. In Back room, tap "Not found, order it" on anything you could not find.</p>';
   return`<p class="mute">${ps.length} ${ps.length===1?'item':'items'} to order. Tap Arrived when it comes in.</p>`+ps.map(p=>{const n=need[p.id]||{},q=n.qty||1;return`<div class="line top" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="x">${q} ${unit(p,q)}</div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}${n.since?`, since ${dayText(n.since)}`:''}</div>
-  <div class="row2 step"><button data-act="less" aria-label="Order one less">−</button><button data-act="more" aria-label="Order one more">+</button><button data-act="unorder">Arrived</button></div></div></div>`}).join('')+'<button class="tag wide" data-act="copy">Copy delivery list</button>';
+  <div class="row2 step"><button data-act="less" aria-label="Order one less">−</button><button data-act="more" aria-label="Order one more">+</button><button data-act="unorder">Arrived</button></div></div></div>`}).join('')+'<button class="tag wide" data-act="pics">Share with pictures</button><button class="wide" data-act="copy">Copy as text</button>';
 }
 
 // ---------- list actions ----------
@@ -154,6 +154,7 @@ document.addEventListener('click',async e=>{
     if(!kept)tab='walk';
     saveKV();toast(kept?`Cleared. ${kept} not done yet, still on the list.`:'Refill done. List cleared.',u);
   }
+  if(act==='pics')return sharePictures();
   if(act==='copy'){
     const t=`Needed for delivery (${dayText(Date.now())}):\n`+order.map(byId).filter(Boolean).sort(inOrder).map(p=>{const q=need[p.id]?.qty||1;return`- ${q} ${unit(p,q)?unit(p,q)+' of ':'x '}${p.name} (${secOf(p).name})`}).join('\n');
     try{await navigator.clipboard.writeText(t);toast('Copied. Paste it in a text.')}catch{toast('Could not copy')}
@@ -161,6 +162,52 @@ document.addEventListener('click',async e=>{
   }
   render();$('#chips').scrollLeft=x;
 });
+
+// ---------- delivery list as pictures ----------
+const loadImg=u=>new Promise(ok=>{if(!u)return ok(null);const i=new Image();i.onload=()=>ok(i);i.onerror=()=>ok(null);i.src=u});
+function wrapText(g,text,w,max){ // -> up to max lines, the last one shortened if needed
+  const out=[];let cur='';
+  for(const word of text.split(/\s+/)){const t=cur?cur+' '+word:word;if(g.measureText(t).width<=w||!cur)cur=t;else{out.push(cur);cur=word}}
+  if(cur)out.push(cur);
+  const cut=t=>{if(g.measureText(t).width<=w)return t;while(t.length>1&&g.measureText(t+'…').width>w)t=t.slice(0,-1);return t.trim()+'…'};
+  if(out.length>max){out[max-1]=out.slice(max-1).join(' ');out.length=max}
+  return out.map(cut);
+}
+const PER_PICTURE=6;
+async function deliveryPictures(ps){
+  const files=[],pages=Math.ceil(ps.length/PER_PICTURE),F='-apple-system,system-ui,sans-serif';
+  for(let n=0;n<pages;n++){
+    const part=ps.slice(n*PER_PICTURE,(n+1)*PER_PICTURE),W=1080,M=40,G=30,S=(W-2*M-G)/2,H=S+170,top=170;
+    const c=document.createElement('canvas');c.width=W;c.height=top+Math.ceil(part.length/2)*(H+G)+10;
+    const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,c.height);g.textBaseline='alphabetic';
+    g.fillStyle='#101418';g.font=`800 60px ${F}`;g.fillText('Needed for delivery',M,82);
+    g.fillStyle='#58636b';g.font=`500 34px ${F}`;g.fillText(`${dayText(Date.now())}, ${ps.length} ${ps.length===1?'item':'items'}${pages>1?`, picture ${n+1} of ${pages}`:''}`,M,132);
+    for(let k=0;k<part.length;k++){
+      const p=part[k],q=need[p.id]?.qty||1,x=M+(k%2)*(S+G),y=top+Math.floor(k/2)*(H+G),im=await loadImg(p.img);
+      g.strokeStyle='#d5dbdf';g.lineWidth=3;g.strokeRect(x,y,S,S);
+      if(im)g.drawImage(im,x+4,y+4,S-8,S-8);
+      else{g.fillStyle='#58636b';g.font=`600 34px ${F}`;g.fillText('No photo',x+24,y+S/2)}
+      const label=`${q}${unit(p,q)?' '+unit(p,q):''}`;g.font=`800 60px ${F}`;const lw=g.measureText(label).width+44;
+      g.fillStyle='#ffd400';g.fillRect(x+S-lw,y,lw,88);g.fillStyle='#101418';g.fillText(label,x+S-lw+22,y+65);
+      g.font=`700 34px ${F}`;wrapText(g,p.name,S,2).forEach((t,i)=>g.fillText(t,x,y+S+46+i*42));
+      g.fillStyle='#58636b';g.font=`500 28px ${F}`;g.fillText(secOf(p).name,x,y+S+136);
+    }
+    const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.88));
+    files.push(new File([blob],`delivery-${n+1}.jpg`,{type:'image/jpeg'}));
+  }
+  return files;
+}
+async function sharePictures(){
+  const ps=order.map(byId).filter(Boolean).sort(inOrder);if(!ps.length)return;
+  const me=sheet('<h2>Delivery list</h2><p class="mute" role="status">Making the pictures…</p><button class="wide" data-close>Close</button>');
+  let files;try{files=await deliveryPictures(ps)}catch(e){console.error(e);if(me===sheetNo)$('#sheet').close();return toast('Could not make the pictures')}
+  if(me!==sheetNo)return;
+  const urls=files.map(f=>URL.createObjectURL(f)),can=!!navigator.canShare?.({files});
+  // Sharing starts from its own tap: iPhone refuses it if the pictures were still being made.
+  sheet(`<h2>Delivery list</h2>${can?'<button class="tag wide" id="sharepics">Share</button>':'<p>Press and hold a picture to save or share it.</p>'}<button class="wide" data-close>Close</button><div class="sheets">${urls.map((u,i)=>`<img src="${u}" alt="Delivery list, picture ${i+1}">`).join('')}</div>`);
+  $('#sheet').addEventListener('close',()=>urls.forEach(u=>URL.revokeObjectURL(u)),{once:true});
+  if(can)$('#sharepics').onclick=async()=>{try{await navigator.share({files})}catch(e){if(e.name!=='AbortError')toast('Could not share. Press and hold a picture to save it.')}};
+}
 
 // ---------- photos ----------
 function shrink(src){ // fit into a white square, small enough to keep hundreds on the phone
