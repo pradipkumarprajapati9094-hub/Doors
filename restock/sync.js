@@ -159,7 +159,7 @@ function drawTeam(){
   const err=team.error?`<p class="danger">${esc(team.error)}</p>`:'',who=user?`<p class="mute">Signed in as ${esc(myName())}, ${esc(user.email)}</p>`:'';
   if(team.state==='loading')t.innerHTML=`<h2>Shared store</h2><p class="mute">Connecting…</p>${err}${close}`;
   if(team.state==='out'){
-    t.innerHTML=`<h2>${newAccount?'Create your account':'Sign in'}</h2><p class="mute">Share products, photos and the delivery list with the people you work with.</p>${newAccount?f('tname','Your name','text','autocomplete="name" maxlength="40"'):''}${f('tmail','Email','email','autocomplete="email" autocapitalize="off"')}${f('tpass','Password','password',`autocomplete="${newAccount?'new':'current'}-password"`)}
+    t.innerHTML=`<h2>${newAccount?'Create your account':'Sign in'}</h2><p class="mute">Share products, photos and the order list with the people you work with.</p>${newAccount?f('tname','Your name','text','autocomplete="name" maxlength="40"'):''}${f('tmail','Email','email','autocomplete="email" autocapitalize="off"')}${f('tpass','Password','password',`autocomplete="${newAccount?'new':'current'}-password"`)}
     <button class="tag wide" id="tgo">${newAccount?'Create account':'Sign in'}</button><button class="wide" id="tswap">${newAccount?'I already have an account':'Create a new account'}</button>${newAccount?'':'<button class="wide" id="treset">Forgot password</button>'}${close}`;
     $('#tswap').onclick=()=>{newAccount=!newAccount;drawTeam()};
     act('tgo',async()=>{
@@ -181,7 +181,7 @@ function drawTeam(){
     const others=members.filter(m=>m.id!==user.uid);
     t.innerHTML=`<h2>${esc(team.name||'Shared store')}</h2><p class="mute" id="teamstatus"></p>${err}${team.owner?`
       ${others.length?others.map(m=>`<div class="who"><div><b>${esc(m.name)}</b><div class="mute">${m.status==='ok'?'In your store':'Wants to join'}</div></div>${m.status==='ok'?'':`<button class="tag" id="ok-${esc(m.id)}">Approve</button>`}<button id="no-${esc(m.id)}">${m.status==='ok'?'Remove':'Decline'}</button></div>`).join(''):'<p>Nobody else is here yet. Send an invite, then approve them on this screen.</p>'}
-      <p>Invite code <b class="bigcode">${esc(team.code||'')}</b></p><button class="tag wide" id="tinvite">Send invite</button>`:'<p>You share products, photos and the delivery list with this store. Your refill list is only yours.</p>'}
+      <p>Invite code <b class="bigcode">${esc(team.code||'')}</b></p><button class="tag wide" id="tinvite">Send invite</button>`:'<p>You share products, photos and the order list with this store. Your refill list is only yours.</p>'}
       ${who}${team.owner?'':'<button class="wide" id="tleave">Leave this store</button>'}<button class="wide" id="tout">Sign out</button>${close}`;
     drawStatus();
     for(const m of others){act('ok-'+m.id,()=>S().collection('members').doc(m.id).update({status:'ok'}));act('no-'+m.id,()=>S().collection('members').doc(m.id).delete())}

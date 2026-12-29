@@ -15,7 +15,7 @@ function withNewSections(a){
   }
   return a;
 }
-let sections=DEFAULT_SECTIONS, products=[], list={}, order=[], need={}, gone={}; // list: id -> {qty,got,filled}; need: id -> {qty,since} for items on the delivery list
+let sections=DEFAULT_SECTIONS, products=[], list={}, order=[], need={}, gone={}; // list: id -> {qty,got,filled}; need: id -> {qty,since} for items on the order list
 let tab='walk', section='s1', dbh, touched=0, unsaved=0, query=''; // touched: last use; unsaved: products changed since the last backup
 const RESET_HOURS=10; // a new shift, not midnight: his shifts run past midnight
 const db=()=>dbh??=new Promise((ok,no)=>{
@@ -55,10 +55,10 @@ function freshShift(){
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)freshShift()});
 
 // ---------- screens ----------
-const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Delivery'};
+const TABS={walk:'Walk',back:'Back room',fill:'Fill',order:'Order 🚚'};
 function render(){
   const lines=products.filter(p=>list[p.id]);
-  const left={walk:0,back:lines.filter(p=>!list[p.id].got).length,fill:lines.filter(p=>list[p.id].got&&!list[p.id].filled).length,order:order.length};
+  const left={walk:0,back:lines.filter(p=>!list[p.id].got).length,fill:lines.filter(p=>list[p.id].got&&!list[p.id].filled).length,order:order.filter(id=>byId(id)&&!isOrdered(need[id])).length};
   $('#title').textContent=TABS[tab];
   $('#tabs').innerHTML=Object.entries(TABS).map(([k,v])=>`<button data-tab="${k}" ${k===tab?'aria-current="page"':''}>${v}${left[k]?` (${left[k]})`:''}</button>`).join('');
   $('#scan').hidden=tab!=='walk';
@@ -111,11 +111,38 @@ function fill(lines){
   return h+'<button class="tag wide" data-act="finish">Finish refill</button>';
 }
 const dayText=t=>new Date(t).toLocaleDateString('en-CA',{weekday:'short',month:'short',day:'numeric'});
+// "Ordered" is kept as a half millisecond on the date (…123.5). That way it fits the shared store's
+// existing data and rules, and phones still on an older version keep working.
+const isOrdered=n=>(n?.since||0)%1!==0,sinceDay=n=>Math.trunc(n?.since||0);
+const setOrdered=(id,on)=>{const n=need[id]||{};need[id]={qty:n.qty||1,since:sinceDay(n)+(on?.5:0)}};
+const orderItems=()=>{const a=order.map(byId).filter(Boolean).sort(inOrder);return{todo:a.filter(p=>!isOrdered(need[p.id])),sent:a.filter(p=>isOrdered(need[p.id]))}};
+function addOrder(p){ // -> what happened, in words
+  if(order.includes(p.id)&&isOrdered(need[p.id]))return`${p.name}: already ordered`;
+  if(order.includes(p.id))need[p.id]={...need[p.id],qty:(need[p.id]?.qty||1)+1};else{order.push(p.id);need[p.id]={qty:1,since:Date.now()}}
+  saveKV();return`${p.name}: order ${need[p.id].qty}`;
+}
+function orderLine(p,sent){
+  const n=need[p.id]||{},q=n.qty||1,d=sinceDay(n);
+  return`<div class="line top" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="x">${q} ${unit(p,q)}</div><div class="n">${esc(p.name)}</div>
+  ${p.code?`<div class="num">Barcode <b>${esc(showCode(p.code))}</b></div>`:'<button class="none" data-act="edit">Add barcode number</button>'}
+  <div class="mute">${esc(secOf(p).name)}${d?`, since ${dayText(d)}`:''}</div>
+  ${sent?'<div class="row2 step"><button data-act="notsent">Not ordered</button><button class="tag" data-act="unorder">Arrived</button></div>'
+  :'<div class="row2 step"><button data-act="less" aria-label="Order one less">−</button><button data-act="more" aria-label="Order one more">+</button><button data-act="sent">Ordered</button></div><button class="plain" data-act="unorder">Remove</button>'}</div></div>`;
+}
 function orderView(){
-  const ps=order.map(byId).filter(Boolean).sort(inOrder);
-  if(!ps.length)return'<p class="empty">Nothing to order. In Back room, tap "Not found, order it" on anything you could not find.</p>';
-  return`<p class="mute">${ps.length} ${ps.length===1?'item':'items'} to order. Tap Arrived when it comes in.</p>`+ps.map(p=>{const n=need[p.id]||{},q=n.qty||1;return`<div class="line top" data-id="${p.id}"><div class="pic">${pic(p)}</div><div><div class="x">${q} ${unit(p,q)}</div><div class="n">${esc(p.name)}</div><div class="mute">${esc(secOf(p).name)}${n.since?`, since ${dayText(n.since)}`:''}</div>
-  <div class="row2 step"><button data-act="less" aria-label="Order one less">−</button><button data-act="more" aria-label="Order one more">+</button><button data-act="unorder">Arrived</button></div></div></div>`}).join('')+'<button class="tag wide" data-act="pics">Share with pictures</button><button class="wide" data-act="copy">Copy as text</button>';
+  const{todo,sent}=orderItems();
+  return'<div class="row2 stick"><button class="tag" data-act="oscan">Scan to order</button><button data-act="pick">Add from photos</button></div>'
+    +(todo.length?`<h2>Need to order (${todo.length})</h2>`+todo.map(p=>orderLine(p)).join('')+'<button class="tag wide" data-act="pics">Share with pictures</button><button class="wide" data-act="copy">Copy as text</button><button class="wide" data-act="allsent">Mark all as ordered</button>'
+      :`<p class="empty">${sent.length?'Everything on the list is ordered.':'Nothing to order. Scan a product, or add a sold-out one from photos.'}</p>`)
+    +(sent.length?`<h2>Ordered, waiting for delivery (${sent.length})</h2>`+sent.map(p=>orderLine(p,true)).join(''):'');
+}
+function pickSheet(){ // sold out means nothing to scan, so tap its photo instead
+  const me=sheet('<h2 tabindex="-1" autofocus>Add to order</h2><input type="text" id="ofind" placeholder="Search name or barcode" aria-label="Search products" autocomplete="off"><p class="mute">Tap a photo to add one.</p><div class="grid" id="ogrid"></div><button class="wide" id="onew">Product is not here</button><button class="tag wide" data-close>Done</button>');
+  const draw=()=>{const q=$('#ofind').value.toLowerCase().trim(),ps=products.filter(p=>!q||p.name.toLowerCase().includes(q)||(p.code||'').includes(q)).sort(inOrder);
+    $('#ogrid').innerHTML=ps.map(p=>{const on=order.includes(p.id),n=need[p.id];return`<div class="item ${on?'on':''}"><button class="pic" data-pick="${p.id}" aria-label="Order ${esc(p.name)}">${pic(p)}</button>${on?`<div class="qty">${isOrdered(n)?'Ordered':n?.qty||1}</div>`:''}<div class="name">${esc(p.name)}</div></div>`}).join('')||'<p class="mute">Nothing found.</p>'};
+  draw();$('#ofind').oninput=draw;
+  $('#ogrid').onclick=e=>{const b=e.target.closest('[data-pick]');if(!b||me!==sheetNo)return;const p=byId(b.dataset.pick);if(!p)return;const t=addOrder(p);draw();render();toast(t)};
+  $('#onew').onclick=()=>editSheet({});
 }
 
 // ---------- list actions ----------
@@ -141,14 +168,18 @@ document.addEventListener('click',async e=>{
   if(act==='minus')bump(p,-1);
   if(act==='got'){const l=list[p.id];l.got=!l.got;if(!l.got)l.filled=false;saveKV()}
   if(act==='filled'){list[p.id].filled=!list[p.id].filled;saveKV()}
+  if(act==='oscan')return openScanner();
+  if(act==='pick')return pickSheet();
   if(act==='none'){
-    const u=snapshotUndo(),q=list[p.id].qty;delete list[p.id];
+    const u=snapshotUndo(),q=list[p.id].qty,sent=order.includes(p.id)&&isOrdered(need[p.id]);delete list[p.id];
     if(!order.includes(p.id)){order.push(p.id);need[p.id]={qty:q,since:Date.now()}}
     else need[p.id]={...need[p.id],qty:Math.max(q,need[p.id]?.qty||1)}; // still missing from an earlier shift: do not count it twice
-    saveKV();toast('Added to Delivery',u);
+    saveKV();toast(sent?'Already ordered, waiting for delivery':'Added to Order',u);
   }
   if(act==='more'||act==='less'){const n=need[p.id]||{};need[p.id]={...n,qty:Math.max(1,(n.qty||1)+(act==='more'?1:-1))};saveKV()}
-  if(act==='unorder'){const u=snapshotUndo();order=order.filter(i=>i!==p.id);delete need[p.id];saveKV();toast('Arrived. Taken off the list.',u)}
+  if(act==='unorder'){const u=snapshotUndo();order=order.filter(i=>i!==p.id);delete need[p.id];saveKV();toast('Taken off the list',u)}
+  if(act==='sent'||act==='notsent'){const u=snapshotUndo();setOrdered(p.id,act==='sent');saveKV();toast(act==='sent'?'Marked as ordered':'Back on the list to order',u)}
+  if(act==='allsent'){const u=snapshotUndo();for(const x of orderItems().todo)setOrdered(x.id,true);saveKV();toast('All marked as ordered',u)}
   if(act==='finish'){
     const u=snapshotUndo();let kept=0;
     for(const id in list)if(list[id].filled)delete list[id];else kept++;
@@ -157,14 +188,14 @@ document.addEventListener('click',async e=>{
   }
   if(act==='pics')return sharePictures();
   if(act==='copy'){
-    const t=`Needed for delivery (${dayText(Date.now())}):\n`+order.map(byId).filter(Boolean).sort(inOrder).map(p=>{const q=need[p.id]?.qty||1;return`- ${q} ${unit(p,q)?unit(p,q)+' of ':'x '}${p.name} (${secOf(p).name})`}).join('\n');
+    const t=`Order list (${dayText(Date.now())}):\n`+orderItems().todo.map(p=>{const q=need[p.id]?.qty||1;return`- ${q} ${unit(p,q)?unit(p,q)+' of ':'x '}${p.name}\n  Barcode: ${showCode(p.code)||'not saved'}`}).join('\n');
     try{await navigator.clipboard.writeText(t);toast('Copied. Paste it in a text.')}catch{toast('Could not copy')}
     return;
   }
   render();$('#chips').scrollLeft=x;
 });
 
-// ---------- delivery list as pictures ----------
+// ---------- order list as pictures ----------
 const loadImg=u=>new Promise(ok=>{if(!u)return ok(null);const i=new Image();i.onload=()=>ok(i);i.onerror=()=>ok(null);i.src=u});
 function wrapText(g,text,w,max){ // -> up to max lines, the last one shortened if needed
   const out=[];let cur='';
@@ -175,13 +206,13 @@ function wrapText(g,text,w,max){ // -> up to max lines, the last one shortened i
   return out.map(cut);
 }
 const PER_PICTURE=6;
-async function deliveryPictures(ps){
+async function orderPictures(ps){
   const files=[],pages=Math.ceil(ps.length/PER_PICTURE),F='-apple-system,system-ui,sans-serif';
   for(let n=0;n<pages;n++){
-    const part=ps.slice(n*PER_PICTURE,(n+1)*PER_PICTURE),W=1080,M=40,G=30,S=(W-2*M-G)/2,H=S+170,top=170;
+    const part=ps.slice(n*PER_PICTURE,(n+1)*PER_PICTURE),W=1080,M=40,G=30,S=(W-2*M-G)/2,H=S+218,top=170;
     const c=document.createElement('canvas');c.width=W;c.height=top+Math.ceil(part.length/2)*(H+G)+10;
     const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,c.height);g.textBaseline='alphabetic';
-    g.fillStyle='#101418';g.font=`800 60px ${F}`;g.fillText('Needed for delivery',M,82);
+    g.fillStyle='#101418';g.font=`800 60px ${F}`;g.fillText('Order list',M,82);
     g.fillStyle='#58636b';g.font=`500 34px ${F}`;g.fillText(`${dayText(Date.now())}, ${ps.length} ${ps.length===1?'item':'items'}${pages>1?`, picture ${n+1} of ${pages}`:''}`,M,132);
     for(let k=0;k<part.length;k++){
       const p=part[k],q=need[p.id]?.qty||1,x=M+(k%2)*(S+G),y=top+Math.floor(k/2)*(H+G),im=await loadImg(p.img);
@@ -191,21 +222,22 @@ async function deliveryPictures(ps){
       const label=`${q}${unit(p,q)?' '+unit(p,q):''}`;g.font=`800 60px ${F}`;const lw=g.measureText(label).width+44;
       g.fillStyle='#ffd400';g.fillRect(x+S-lw,y,lw,88);g.fillStyle='#101418';g.fillText(label,x+S-lw+22,y+65);
       g.font=`700 34px ${F}`;wrapText(g,p.name,S,2).forEach((t,i)=>g.fillText(t,x,y+S+46+i*42));
-      g.fillStyle='#58636b';g.font=`500 28px ${F}`;g.fillText(secOf(p).name,x,y+S+136);
+      g.font=`700 36px ${F}`;g.fillText(p.code?`Barcode ${showCode(p.code)}`:'No barcode saved',x,y+S+140);
+      g.fillStyle='#58636b';g.font=`500 28px ${F}`;g.fillText(secOf(p).name,x,y+S+182);
     }
     const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.88));
-    files.push(new File([blob],`delivery-${n+1}.jpg`,{type:'image/jpeg'}));
+    files.push(new File([blob],`order-${n+1}.jpg`,{type:'image/jpeg'}));
   }
   return files;
 }
 async function sharePictures(){
-  const ps=order.map(byId).filter(Boolean).sort(inOrder);if(!ps.length)return;
-  const me=sheet('<h2>Delivery list</h2><p class="mute" role="status">Making the pictures…</p><button class="wide" data-close>Close</button>');
-  let files;try{files=await deliveryPictures(ps)}catch(e){console.error(e);if(me===sheetNo)$('#sheet').close();return toast('Could not make the pictures')}
+  const ps=orderItems().todo;if(!ps.length)return;
+  const me=sheet('<h2>Order list</h2><p class="mute" role="status">Making the pictures…</p><button class="wide" data-close>Close</button>');
+  let files;try{files=await orderPictures(ps)}catch(e){console.error(e);if(me===sheetNo)$('#sheet').close();return toast('Could not make the pictures')}
   if(me!==sheetNo)return;
   const urls=files.map(f=>URL.createObjectURL(f)),can=!!navigator.canShare?.({files});
   // Sharing starts from its own tap: iPhone refuses it if the pictures were still being made.
-  sheet(`<h2>Delivery list</h2>${can?'<button class="tag wide" id="sharepics">Share</button>':'<p>Press and hold a picture to save or share it.</p>'}<button class="wide" data-close>Close</button><div class="sheets">${urls.map((u,i)=>`<img src="${u}" alt="Delivery list, picture ${i+1}">`).join('')}</div>`);
+  sheet(`<h2>Order list</h2>${can?'<button class="tag wide" id="sharepics">Share</button>':'<p>Press and hold a picture to save or share it.</p>'}<button class="wide" data-close>Close</button><div class="sheets">${urls.map((u,i)=>`<img src="${u}" alt="Order list, picture ${i+1}">`).join('')}</div>`);
   $('#sheet').addEventListener('close',()=>urls.forEach(u=>URL.revokeObjectURL(u)),{once:true});
   if(can)$('#sharepics').onclick=async()=>{try{await navigator.share({files})}catch(e){if(e.name!=='AbortError')toast('Could not share. Press and hold a picture to save it.')}};
 }
@@ -303,7 +335,7 @@ async function openScanner(){
     $('#scanmsg').textContent=e.name==='NotAllowedError'?'Camera is blocked. Allow it for this app, or type the number.':'Camera did not start. You can type the number.';
   }
 }
-function closeScanner(){scanning=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('#cam').srcObject=null;if($('#scanner').open)$('#scanner').close()}
+function closeScanner(){scanFor=null;$('#typecode').hidden=false;scanning=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('#cam').srcObject=null;if($('#scanner').open)$('#scanner').close()}
 const work=document.createElement('canvas'),wg=work.getContext('2d',{willReadFrequently:true});
 async function loop(){
   while(scanning){
@@ -324,13 +356,16 @@ async function loop(){
     await new Promise(r=>setTimeout(r,90));
   }
 }
+let scanFor=null; // set while a form is waiting for a barcode
 function found(code){
+  if(scanFor){const f=scanFor;busy=true;closeScanner();f(code);return}
   const p=products.find(x=>x.code===code);
-  if(p){bump(p,1);render();$('#scanmsg').textContent=`${p.name}: ${list[p.id].qty}`;navigator.vibrate?.(60);return}
+  if(p){let t;if(tab==='order')t=addOrder(p);else{bump(p,1);t=`${p.name}: ${list[p.id].qty}`}render();$('#scanmsg').textContent=t;navigator.vibrate?.(60);return}
   busy=true;closeScanner();newFromCode(code);
 }
 function newFromCode(code){
   const p=products.find(x=>x.code===code);
+  if(p&&tab==='order'){const t=addOrder(p);render();toast(t);return}
   if(p){bump(p,1);section=secOf(p).id;tab='walk';saveKV();render();toast(`${p.name}: ${list[p.id].qty}`);return}
   editSheet({code},true);
 }
@@ -346,13 +381,13 @@ function sheet(html){sheetNo++;const s=$('#sheet');s.innerHTML=html;s.querySelec
 // The close event arrives late, so ignore it if another sheet has already opened.
 $('#sheet').addEventListener('close',()=>{if(!$('#sheet').open)sheetNo++});
 function editSheet(p,find){
-  const isNew=!p.id;let img=p.img||'';
+  const isNew=!p.id,forOrder=tab==='order';let img=p.img||'';
   const me=sheet(`<h2>${isNew?'New product':'Edit product'}</h2>
   <div class="photo"><div class="pic" id="prev"></div><div><label class="btn" for="shot">Take photo</label><input class="file" type="file" id="shot" accept="image/*" capture="environment"><button id="again" style="width:100%;margin-top:8px" ${isNew?'hidden':''}>Search online</button></div></div><p class="mute" id="look" role="status"></p>
   <label for="pname">Name</label><input type="text" id="pname" value="${esc(p.name)}" autocomplete="off">
   <label for="psec">Section</label><select id="psec">${sections.map(s=>`<option value="${s.id}" ${s.id===(p.section||section)?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
-  <label for="pcode">Barcode number</label><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional">${p.by?`<p class="mute">Last changed by ${esc(p.by)}</p>`:''}
-  <button class="tag wide" id="save">${isNew?'Save and add to list':'Save'}</button><button class="wide" data-close>Cancel</button>${isNew?'':'<button class="wide danger" id="del">Delete product</button>'}`);
+  <label for="pcode">Barcode number</label><div class="row2"><input type="text" id="pcode" inputmode="numeric" autocomplete="off" value="${esc(showCode(p.code))}" placeholder="Optional"><button id="pscan" style="flex:none;padding:0 18px">Scan</button></div>${p.by?`<p class="mute">Last changed by ${esc(p.by)}</p>`:''}
+  <button class="tag wide" id="save">${isNew?(forOrder?'Save and add to order':'Save and add to list'):'Save'}</button><button class="wide" data-close>Cancel</button>${isNew?'':'<button class="wide danger" id="del">Delete product</button>'}`);
   const show=()=>$('#prev').innerHTML=img?`<img src="${esc(img)}" alt="">`:'<span>No photo</span>';show();
   let own=false;
   $('#shot').onchange=async e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f);try{const x=await shrink(u);if(me!==sheetNo)return;img=x;own=true;show();$('#look').textContent=''}catch{toast('Could not read that photo')}finally{URL.revokeObjectURL(u)}};
@@ -369,6 +404,7 @@ function editSheet(p,find){
     }).catch(()=>{if(me===sheetNo){b.hidden=false;$('#look').textContent='No signal. Save it now and the app will add the photo later.'}});
   };
   $('#again').onclick=search;
+  $('#pscan').onclick=()=>{openScanner();$('#typecode').hidden=true;scanFor=c=>{if(me===sheetNo){$('#pcode').value=showCode(c);if(!img)search()}}};
   if(find)search();
   $('#save').onclick=()=>{
     let name=$('#pname').value.trim();if(!name&&look)name='Item '+norm($('#pcode').value).slice(-5);if(!name)return toast('Give it a name first');
@@ -376,8 +412,8 @@ function editSheet(p,find){
     if(code&&code.length!==8&&code.length!==13)return toast('That barcode is missing digits');
     const same=code&&products.find(x=>x.code===code&&x.id!==p.id);if(same)return toast(`${same.name} already has that barcode`);
     const q={id:p.id||uid(),code,name,section:$('#psec').value,img,look:look&&!img&&!!code};
-    if(isNew){products.push(q);bump(q,1)}else products[products.findIndex(x=>x.id===p.id)]=q;
-    if(section!=='all'||isNew)section=q.section;tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();fillMissing();
+    if(isNew){products.push(q);if(forOrder)addOrder(q);else bump(q,1)}else products[products.findIndex(x=>x.id===p.id)]=q;
+    if(section!=='all'||isNew)section=q.section;if(!forOrder)tab='walk';unsaved++;saveProduct(q);saveKV();$('#sheet').close();render();fillMissing();
   };
   if(!isNew)$('#del').onclick=()=>{
     const u=snapshotUndo(),old=byId(p.id);products=products.filter(x=>x.id!==p.id);delete list[p.id];order=order.filter(i=>i!==p.id);delete need[p.id];if(p.at)gone[p.id]=1;

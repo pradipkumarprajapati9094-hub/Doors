@@ -75,3 +75,6 @@ input[type=text],input[type=number],select{width:100%;min-height:50px;font-size:
 .bigcode{font-size:24px;letter-spacing:.04em;margin-left:6px;-webkit-user-select:text;user-select:text}
 [hidden]{display:none!important}
 input[type=email],input[type=password]{width:100%;min-height:50px;font-size:17px;border:2px solid var(--soft);border-radius:12px;background:var(--bg);padding:0 12px;-webkit-user-select:text;user-select:text}
+.num{font-size:16px;font-variant-numeric:tabular-nums;-webkit-user-select:text;user-select:text}.num b{font-size:18px}
+.stick{position:sticky;top:env(safe-area-inset-top);z-index:3;background:var(--bg);padding:8px 0}.stick button{min-height:54px}
+#tabs{grid-template-columns:1fr 1.45fr .8fr 1.75fr}#tabs button{white-space:nowrap}h2:focus{outline:0}
