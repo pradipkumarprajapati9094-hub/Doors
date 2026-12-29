@@ -1,0 +1,35 @@
+name: Sign Shortcuts
+
+on:
+  push:
+    paths:
+      - "shortcuts/unsigned/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign each shortcut
+        run: |
+          mkdir -p shortcuts/signed
+          sw_vers
+          for f in shortcuts/unsigned/*.shortcut; do
+            name=$(basename "$f")
+            echo "Signing $name"
+            shortcuts sign --mode anyone --input "$f" --output "shortcuts/signed/$name" -v || echo "FAILED: $name"
+          done
+          ls -la shortcuts/signed
+
+      - name: Save signed files to the repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add shortcuts/signed
+          git diff --cached --quiet || git commit -m "Add signed shortcuts"
+          git push
